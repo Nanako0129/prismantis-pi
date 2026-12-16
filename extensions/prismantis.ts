@@ -45,7 +45,7 @@ export default function prismantis(pi: ExtensionAPI): void {
     description: "Show prismantis help",
     handler: async (_args, ctx) => {
       const names = typeof ctx.ui.getAllThemes === "function" ? ctx.ui.getAllThemes().map((theme) => theme.name) : []
-      const themes = names.filter((name) => name.startsWith("prismantis-")).sort()
+      const themes = names.filter((name) => name.startsWith("prismantis-") || name === "morning-haze").sort()
       ctx.ui.notify(helpText(themes), "info")
     },
   })
