@@ -1,0 +1,137 @@
+#!/usr/bin/env node
+// End-to-end check against the real pi binary (v1.10.0), in tmux with an isolated agent dir.
+// No model calls: it replays a synthetic session JSONL containing a ```figure block, a heading,
+// code and a table, so rendering is deterministic and offline.
+//
+// Run: node tests/e2e.mjs
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const piBin = process.env.PI_BIN || "pi";
+const extPath = join(root, "extensions", "prismantis.ts");
+const themesDir = join(root, "themes");
+
+const results = [];
+const pass = (name, detail) => { results.push({ name, ok: true, detail }); console.log(`PASS ${name}${detail ? ` — ${detail}` : ""}`); };
+const fail = (name, detail) => { results.push({ name, ok: false, detail }); console.log(`FAIL ${name}${detail ? ` — ${detail}` : ""}`); };
+
+const work = mkdtempSync(join(tmpdir(), "prismantis-pi-e2e-"));
+const agentDir = join(work, "agent");
+mkdirSync(agentDir, { recursive: true });
+
+const now = Date.now();
+const session = {
+  header: { type: "session", version: 3, id: "11111111-2222-3333-4444-555555555555", timestamp: new Date(now).toISOString(), cwd: work },
+  user: { type: "message", id: "a1", parentId: null, timestamp: new Date(now).toISOString(), message: { role: "user", content: "show a figure", timestamp: now } },
+  assistant: {
+    type: "message", id: "b1", parentId: "a1", timestamp: new Date(now + 1000).toISOString(),
+    message: {
+      role: "assistant",
+      content: [{
+        type: "text",
+        text: [
+          "# Release notes",
+          "",
+          "A **bold** line and `inline code`.",
+          "",
+          "```figure",
+          "{accent:┌─ box ─────┐}",
+          "{accent:│} {ok:● ok}    {accent:│}",
+          "{accent:└──────────┘}",
+          "```",
+          "",
+        ].join("\n"),
+      }],
+      api: "anthropic-messages", provider: "bazaarlink", model: "x",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop", timestamp: now + 1000,
+    },
+  },
+};
+const sessionPath = join(work, "session.jsonl");
+writeFileSync(sessionPath, [session.header, session.user, session.assistant].map((o) => JSON.stringify(o)).join("\n") + "\n");
+
+const tmux = (args) => execFileSync("tmux", args, { encoding: "utf8" });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sessionName = `prism-e2e-${process.pid}`;
+
+function startPi(extraArgs) {
+  try { tmux(["kill-session", "-t", sessionName]); } catch {}
+  const args = [
+    "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "45",
+    `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${agentDir} -e ${extPath} --theme ${themesDir} --session ${sessionPath} ${extraArgs}`,
+  ];
+  tmux(args);
+}
+
+async function capture() {
+  await sleep(3500);
+  const plain = tmux(["capture-pane", "-t", sessionName, "-p"]).toString();
+  const ansi = tmux(["capture-pane", "-t", sessionName, "-e", "-p"]).toString();
+  return { plain, ansi };
+}
+
+function stopPi() { try { tmux(["kill-session", "-t", sessionName]); } catch {} }
+
+try {
+  // 1. Theme + extension render the figure colored, with no raw markup left.
+  startPi("--use-theme prismantis-nord");
+  const first = await capture();
+  if (first.plain.includes("{accent:")) fail("figure rendered", "raw {accent: markup is still on screen");
+  else if (!/● ok/.test(first.plain)) fail("figure rendered", "figure text missing (expected '● ok' row)");
+  else pass("figure rendered", "the ```figure block drew as picture rows, markup consumed");
+
+  const nordLink = "38;2;136;192;208"; // #88c0d0 = nord link → figure accent role (mdLink)
+  const nordOk = "38;2;163;190;140";   // #a3be8c = nord codeString → ok role (success)
+  const ansiLines = first.ansi.split("\n");
+  const boxTop = ansiLines.find((line) => line.includes("box"));
+  const okRow = ansiLines.find((line) => line.includes("● ok"));
+  const boxBottom = ansiLines.find((line) => line.includes("└") && !line.includes("box"));
+  if (!boxTop || !boxTop.includes(nordLink)) fail("figure colored with theme", `box top row lacks SGR ${nordLink} (nord link)`);
+  else if (!okRow || !okRow.includes(nordOk)) fail("figure colored with theme", `ok row lacks SGR ${nordOk} (nord success)`);
+  else if (!boxBottom || !boxBottom.includes(nordLink)) fail("figure colored with theme", `box bottom row lacks SGR ${nordLink} on its own line (hard breaks)`);
+  else pass("figure colored with theme", "box top/bottom (link) and ok row (success) colored on 3 distinct lines");
+
+  if (/Invalid theme|Unknown theme color|theme error/i.test(first.plain + first.ansi)) fail("theme loaded", "pi reported a theme error");
+  else pass("theme loaded", "--use-theme prismantis-nord booted without a theme error");
+  stopPi();
+
+  // 1b. The personal theme built from Claude Code settings (themes/prismantis-claude.json, skipped if absent).
+  if (existsSync(join(themesDir, "prismantis-claude.json"))) {
+    startPi("--use-theme prismantis-claude");
+    const personal = await capture();
+    const claudeHeading = "38;2;196;183;220"; // #c4b7dc = headingColor/accentColor in ~/.claude/settings.json
+    const claudeLink = "38;2;143;184;214";    // #8fb8d6 = linkColor → figure accent role (mdLink)
+    const personalLines = personal.ansi.split("\n");
+    const headingLine = personalLines.find((line) => line.includes("Release notes"));
+    const personalBox = personalLines.find((line) => line.includes("box"));
+    if (/Invalid theme|Unknown theme color|theme error/i.test(personal.plain + personal.ansi)) fail("personal theme loaded", "pi reported a theme error");
+    else if (!headingLine || !headingLine.includes(claudeHeading)) fail("personal theme loaded", `heading row lacks SGR ${claudeHeading} (Claude heading #c4b7dc)`);
+    else if (!personalBox || !personalBox.includes(claudeLink)) fail("personal theme loaded", `figure box row lacks SGR ${claudeLink} (Claude link #8fb8d6)`);
+    else pass("personal theme loaded", "--use-theme prismantis-claude rendered Claude heading and link colors");
+    stopPi();
+  }
+
+  // 2. /prismantis slash command shows the help text.
+  startPi("--use-theme prismantis-nord");
+  await sleep(2500);
+  tmux(["send-keys", "-t", sessionName, "/prismantis", "Enter"]);
+  const second = await capture();
+  if (!second.plain.includes("prismantis for pi")) fail("/prismantis command", "help header 'prismantis for pi' not shown");
+  else if (!second.plain.includes("Commands:") || !second.plain.includes("Figure blocks:")) fail("/prismantis command", "help body missing Commands:/Figure blocks:");
+  else if (!second.plain.includes("Installed: prismantis-")) fail("/prismantis command", "help missing installed theme list");
+  else pass("/prismantis command", "help text rendered (header, Commands:, Figure blocks:, Installed:)");
+  stopPi();
+} finally {
+  stopPi();
+  if (!process.env.KEEP_E2E) rmSync(work, { recursive: true, force: true });
+  else console.log(`kept ${work}`);
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} e2e checks passed`);
+process.exit(failed.length ? 1 : 0);

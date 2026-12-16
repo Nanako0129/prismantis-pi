@@ -1,0 +1,16 @@
+{
+  "name": "prismantis-pi",
+  "version": "0.1.0",
+  "description": "prismantis for pi: colorful Claude-style replies for the pi coding agent — figure blocks drawn in color, 17 prismantis themes, diagram hints.",
+  "keywords": ["pi-package"],
+  "license": "MIT",
+  "type": "module",
+  "pi": {
+    "extensions": ["./extensions/prismantis.ts"],
+    "themes": ["./themes/*.json"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*"
+  }
+}
