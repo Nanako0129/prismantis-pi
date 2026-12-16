@@ -284,6 +284,8 @@ export const decide = (raw: readonly string[]): FigureDecision => {
 export type FigureTheme = {
   fg(token: string, text: string): string
   bold(text: string): string
+  /** Background style (pi Theme.bg). When present, figure rows are drawn on a full-width card. */
+  bg?(token: string, text: string): string
 }
 
 /** The part of pi's MarkdownTransformContext the transformer uses. */
@@ -348,8 +350,22 @@ const styledRun = (theme: FigureTheme, run: FigureRun): string => {
   return run.role === "strong" ? theme.fg(token, theme.bold(run.text)) : theme.fg(token, run.text)
 }
 
-const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[], indent = ""): string =>
-  rows.map((row) => indent + codeSpan(row.map((run) => styledRun(theme, run)).join(""))).join("  \n")
+const BG_TOKEN = "toolPendingBg"
+
+const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[], indent = "", cardWidth?: number): string =>
+  rows
+    .map((row) => {
+      const styled = row.map((run) => styledRun(theme, run)).join("")
+      if (!theme.bg) return indent + codeSpan(styled)
+      const text = row.map((run) => run.text).join("")
+      const room = typeof cardWidth === "number" && Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
+      const rowWidth = width(text)
+      const left = rowWidth > 0 && room > rowWidth ? 1 : 0
+      const right = Math.max(0, room - left - rowWidth)
+      const padded = `${" ".repeat(left)}${styled}${" ".repeat(right)}`
+      return indent + codeSpan(theme.bg!(BG_TOKEN, padded))
+    })
+    .join("  \n")
 
 const withWarning = (raw: string, theme: FigureTheme, warning: string, indent = ""): string => {
   const gap = raw.endsWith("\n") ? "" : "\n"
@@ -406,7 +422,10 @@ export const createFigureMarkdownTransformer =
       ) {
         out.push(withWarning(raw, theme, `figure is ${decision.widest} cols, ${context.availableWidth} fit`, indent))
       } else {
-        out.push(`${renderRows(theme, decision.rows, indent)}\n`)
+        const cardWidth = theme.bg && typeof context.availableWidth === "number" && Number.isFinite(context.availableWidth)
+          ? context.availableWidth
+          : undefined
+        out.push(`${renderRows(theme, decision.rows, indent, cardWidth)}\n`)
       }
       at = end + 1
     }

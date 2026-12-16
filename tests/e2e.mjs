@@ -87,6 +87,7 @@ try {
 
   const nordLink = "38;2;136;192;208"; // #88c0d0 = nord link → figure accent role (mdLink)
   const nordOk = "38;2;163;190;140";   // #a3be8c = nord codeString → ok role (success)
+  const nordPanelBg = "48;2;56;62;74"; // toolPendingBg = mix(#2e3440,#d8dee9,0.06) = #383e4a
   const ansiLines = first.ansi.split("\n");
   const boxTop = ansiLines.find((line) => line.includes("box"));
   const okRow = ansiLines.find((line) => line.includes("● ok"));
@@ -94,7 +95,8 @@ try {
   if (!boxTop || !boxTop.includes(nordLink)) fail("figure colored with theme", `box top row lacks SGR ${nordLink} (nord link)`);
   else if (!okRow || !okRow.includes(nordOk)) fail("figure colored with theme", `ok row lacks SGR ${nordOk} (nord success)`);
   else if (!boxBottom || !boxBottom.includes(nordLink)) fail("figure colored with theme", `box bottom row lacks SGR ${nordLink} on its own line (hard breaks)`);
-  else pass("figure colored with theme", "box top/bottom (link) and ok row (success) colored on 3 distinct lines");
+  else if (!boxTop.includes(nordPanelBg) || !okRow.includes(nordPanelBg)) fail("figure background card", `figure rows lack ${nordPanelBg} (toolPendingBg)`);
+  else pass("figure colored with theme", "box top/bottom (link), ok row (success), and full-width toolPendingBg card");
 
   if (/Invalid theme|Unknown theme color|theme error/i.test(first.plain + first.ansi)) fail("theme loaded", "pi reported a theme error");
   else pass("theme loaded", "--use-theme prismantis-nord booted without a theme error");
@@ -123,7 +125,7 @@ try {
   const second = await capture();
   if (!second.plain.includes("prismantis for pi")) fail("/prismantis command", "help header 'prismantis for pi' not shown");
   else if (!second.plain.includes("Commands:") || !second.plain.includes("Figure blocks:")) fail("/prismantis command", "help body missing Commands:/Figure blocks:");
-  else if (!second.plain.includes("Installed: prismantis-")) fail("/prismantis command", "help missing installed theme list");
+  else if (!second.plain.includes("Installed:") || !second.plain.includes("morning-haze")) fail("/prismantis command", "help missing installed theme list");
   else pass("/prismantis command", "help text rendered (header, Commands:, Figure blocks:, Installed:)");
   stopPi();
 } finally {
