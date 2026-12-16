@@ -44,7 +44,7 @@ test("personal theme uses the Claude preset (nord) as base and applies every col
     diffAddedColor: "#b7d6a6",
     diffRemovedColor: "#e3968f",
   });
-  assert.equal(theme.name, "prismantis-claude");
+  assert.equal(theme.name, "morning-haze");
   assert.equal(theme.appearance, "dark");
   const c = theme.colors;
   assert.equal(c.accent, "#c4b7dc");

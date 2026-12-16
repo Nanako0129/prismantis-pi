@@ -43,23 +43,23 @@ test('src/themes.ts exports the 17 preset and pi theme names', () => {
   }
 })
 
-test('all 17 generated theme JSON files exist, plus the optional personal theme prismantis-claude.json', () => {
+test('all 17 generated theme JSON files exist, plus the optional personal theme morning-haze.json', () => {
   const files = readdirSync(THEMES_DIR).filter((file) => file.endsWith('.json')).sort()
   const expected = PI_THEME_NAMES.map((name) => `${name}.json`).sort()
   const extra = files.filter((file) => !expected.includes(file))
-  assert.deepEqual(extra.filter((file) => file !== 'prismantis-claude.json'), [], 'unexpected theme files')
-  assert.deepEqual(files.filter((file) => file !== 'prismantis-claude.json'), expected)
+  assert.deepEqual(extra.filter((file) => file !== 'morning-haze.json'), [], 'unexpected theme files')
+  assert.deepEqual(files.filter((file) => file !== 'morning-haze.json'), expected)
   for (const file of expected) {
     assert.ok(existsSync(join(THEMES_DIR, file)), `${file} should exist`)
   }
 })
 
 test('the personal theme, when present, is valid per pi schema and pi theme validator', () => {
-  const file = join(THEMES_DIR, 'prismantis-claude.json')
+  const file = join(THEMES_DIR, 'morning-haze.json')
   if (!existsSync(file)) return
   const theme = JSON.parse(readFileSync(file, 'utf8'))
-  assert.equal(theme.name, 'prismantis-claude')
-  assert.doesNotThrow(() => validateThemeJson('prismantis-claude', theme))
+  assert.equal(theme.name, 'morning-haze')
+  assert.doesNotThrow(() => validateThemeJson('morning-haze', theme))
   const allowed = new Set(ALLOWED_COLOR_TOKENS)
   assert.deepEqual(Object.keys(theme.colors).filter((key) => !allowed.has(key)), [])
   assert.deepEqual(ALLOWED_COLOR_TOKENS.filter((key) => !(key in theme.colors)), [])

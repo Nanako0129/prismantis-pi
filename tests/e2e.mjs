@@ -100,19 +100,19 @@ try {
   else pass("theme loaded", "--use-theme prismantis-nord booted without a theme error");
   stopPi();
 
-  // 1b. The personal theme built from Claude Code settings (themes/prismantis-claude.json, skipped if absent).
-  if (existsSync(join(themesDir, "prismantis-claude.json"))) {
-    startPi("--use-theme prismantis-claude");
+  // 1b. The personal theme built from Claude Code settings (themes/morning-haze.json, skipped if absent).
+  if (existsSync(join(themesDir, "morning-haze.json"))) {
+    startPi("--use-theme morning-haze");
     const personal = await capture();
     const claudeHeading = "38;2;196;183;220"; // #c4b7dc = headingColor/accentColor in ~/.claude/settings.json
     const claudeLink = "38;2;143;184;214";    // #8fb8d6 = linkColor → figure accent role (mdLink)
     const personalLines = personal.ansi.split("\n");
     const headingLine = personalLines.find((line) => line.includes("Release notes"));
     const personalBox = personalLines.find((line) => line.includes("box"));
-    if (/Invalid theme|Unknown theme color|theme error/i.test(personal.plain + personal.ansi)) fail("personal theme loaded", "pi reported a theme error");
-    else if (!headingLine || !headingLine.includes(claudeHeading)) fail("personal theme loaded", `heading row lacks SGR ${claudeHeading} (Claude heading #c4b7dc)`);
-    else if (!personalBox || !personalBox.includes(claudeLink)) fail("personal theme loaded", `figure box row lacks SGR ${claudeLink} (Claude link #8fb8d6)`);
-    else pass("personal theme loaded", "--use-theme prismantis-claude rendered Claude heading and link colors");
+    if (/Invalid theme|Unknown theme color|theme error/i.test(personal.plain + personal.ansi)) fail("morning-haze loaded", "pi reported a theme error");
+    else if (!headingLine || !headingLine.includes(claudeHeading)) fail("morning-haze loaded", `heading row lacks SGR ${claudeHeading} (Claude heading #c4b7dc)`);
+    else if (!personalBox || !personalBox.includes(claudeLink)) fail("morning-haze loaded", `figure box row lacks SGR ${claudeLink} (Claude link #8fb8d6)`);
+    else pass("morning-haze loaded", "--use-theme morning-haze rendered heading and link colors");
     stopPi();
   }
 

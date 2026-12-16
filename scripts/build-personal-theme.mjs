@@ -5,7 +5,7 @@
 // The prismantis preset named by options.theme is used as the base palette, then every
 // `<token>Color` override in the options replaces that preset token before the pi token
 // mapping from scripts/build-themes.mjs is applied. The result is written to
-// themes/prismantis-claude.json so the pi session looks like the Claude Code session.
+// themes/morning-haze.json so the pi session looks like the Claude Code session.
 //
 // Usage: node scripts/build-personal-theme.mjs [--settings <path>] [--out <file>]
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -23,7 +23,7 @@ const argOf = (flag, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 const settingsPath = resolve(argOf("--settings", join(homedir(), ".claude", "settings.json")));
-const outPath = resolve(argOf("--out", join(ROOT, "themes", "prismantis-claude.json")));
+const outPath = resolve(argOf("--out", join(ROOT, "themes", "morning-haze.json")));
 
 const { PRESETS, PRESET_BACKGROUNDS, PRESET_NAMES } = await import(pathToFileURL(PRESETS_PATH).href);
 
@@ -148,7 +148,7 @@ function coloredTheme(name, t, background) {
   };
 }
 
-const theme = coloredTheme("prismantis-claude", preset, bg);
+const theme = coloredTheme("morning-haze", preset, bg);
 await mkdir(dirname(outPath), { recursive: true });
 await writeFile(outPath, JSON.stringify(theme, null, 2) + "\n");
 console.log(`wrote ${outPath} (base preset: ${presetName}, mapped overrides: ${applied.length}${ignored.length ? `, ignored (no pi token): ${ignored.join(", ")}` : ""})`);

@@ -15,15 +15,15 @@ The package registers one extension (`extensions/prismantis.ts`) and 17 themes (
 `scripts/build-personal-theme.mjs` reads `~/.claude/settings.json` →
 `pluginConfigs["prismantis@prismantis"].options`, takes the preset named in `options.theme` as the base
 (the override colours `headingColor`, `accentColor`, `tableHeaderColor`, … replace the preset tokens),
-and writes `themes/prismantis-claude.json` so pi matches the Claude Code session.
+and writes `themes/morning-haze.json` so pi matches the Claude Code session.
 
 ```bash
 node scripts/build-personal-theme.mjs
-# pick it in /settings → Theme, or set "theme": "prismantis-claude" in ~/.pi/agent/settings.json
+# pick it in /settings → Theme, or set "theme": "morning-haze" in ~/.pi/agent/settings.json
 ```
 
 Re-run the script after changing prismantis options in Claude Code.
-The package ships `themes/prismantis-claude.json` in its `themes/*.json` glob. The script reports tokens pi's theme schema has no slot for (diagram, path, alerts, bubbles) as ignored; figure accent uses `mdLink`.
+The package ships `themes/morning-haze.json` (coralline's original morning-haze palette) in its `themes/*.json` glob. The script reports tokens pi's theme schema has no slot for (diagram, path, alerts, bubbles) as ignored; figure accent uses `mdLink`.
 
 ## Themes
 
@@ -47,7 +47,7 @@ node tests/e2e.mjs            # real pi 1.10.0 in tmux, offline replay session
 pi's extension API renders assistant replies with its own built-in Markdown component (there is no hook to replace the code-block renderer, the message components, or the table frame). So what prismantis draws that pi does not get:
 
 - `figure` blocks in color (via `registerMarkdownTransformer`)
-- 17 themes, plus the personal `prismantis-claude` theme
+- 17 themes, plus the personal `morning-haze` theme
 - the model-only figure hint (via `before_agent_start`)
 - `/prismantis` help command
 
