@@ -2,6 +2,42 @@
 
 prismantis-pi is a pi package for the pi coding agent that brings prismantis' colorful Claude-style terminal presentation to pi: figures in ` ```figure ` fenced blocks are recolored through the active pi theme, and all 17 prismantis presets (including monochrome) are available as pi themes under `themes/prismantis-<preset>.json`.
 
+## Showcase
+
+Captured from patched pi running `morning-haze` inside Orca.
+
+### Reply card, tables, alerts & copy links
+
+Assistant text sits on a full-width `toolPendingBg` card (`thinking` keeps the default background). Box tables include `⧉ md`, `⧉ art`, `⧉ html`, `▣ png`, and (in Orca) `▣ open`; GitHub alerts (`> [!NOTE]`, `> [!TIP]`, …) render with colored bars.
+
+![Reply card, table with action links, and NOTE alert](docs/images/01-reply-table-alert.png)
+
+### Figures & timelines
+
+` ```figure ` blocks map semantic roles (`strong`, `ok`, `warn`, `note`, `dim`, `accent`) to the active pi theme and align boxes and timeline axes automatically.
+
+![Figure semantic roles and timeline](docs/images/02-figures-timeline.png)
+
+### Mermaid diagrams (13 kinds)
+
+Flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, and xychart-beta render through prismantis' ANSI renderer with `⧉ source`, `⧉ art`, `▣ png`, and `▣ open`.
+
+![Mermaid flowchart and state diagram](docs/images/03-mermaid-flow-state.png)
+
+![Mermaid journey, kanban, gitGraph, and xychart](docs/images/04-mermaid-journey-kanban-git-xy.png)
+
+### Code blocks & interactive actions
+
+Code blocks get syntax highlighting and `⧉ copy` (`pi-copy:` OSC8 links copy directly to the clipboard). `▣ png` renders the drawn art to a PNG and places it on the macOS clipboard.
+
+![Code block copy button and TIP alert](docs/images/05-code-and-alert.png)
+
+### Orca `▣ open` viewer
+
+Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside the worktree and linked via `file://…#L1`. `⌘`-clicking `▣ open` opens the PNG in Orca's split image viewer on desktop (or previews locally on paired/mobile clients).
+
+![Orca split view with terminal and image viewer](docs/images/06-orca-open-viewer.png)
+
 ## Install
 
 ```bash
