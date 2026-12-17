@@ -528,7 +528,7 @@ index e41f847..3b6a4b1 100644
  			chatRestoredBeforeSessionStart = true;
  		};
 diff --git a/packages/coding-agent/src/modes/interactive/theme/theme.ts b/packages/coding-agent/src/modes/interactive/theme/theme.ts
-index 54be87f..5f73836 100644
+index 54be87f..755ba00 100644
 --- a/packages/coding-agent/src/modes/interactive/theme/theme.ts
 +++ b/packages/coding-agent/src/modes/interactive/theme/theme.ts
 @@ -26,6 +26,7 @@ import chalk from "chalk";
@@ -550,8 +550,43 @@ index 54be87f..5f73836 100644
  		link: (text: string) => theme.fg("mdLink", text),
  		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
  		code: (text: string) => theme.fg("mdCode", text),
+@@ -1080,6 +1085,34 @@ export function getMarkdownTheme(): MarkdownTheme {
+ 		underline: (text: string) => theme.underline(text),
+ 		strikethrough: (text: string) => theme.strikethrough(text),
+ 		highlightCode,
++		prismantis: {
++			headingStyle: "banner",
++			listMarker: "dots",
++			taskStyle: "progress",
++			highlightNumbers: true,
++			highlightPaths: true,
++			emphasis: (text: string) => theme.fg("syntaxVariable", text),
++			number: (text: string) => theme.fg("syntaxNumber", text),
++			path: (text: string) => theme.fg("mdLink", text),
++			tableHeader: (text: string) => theme.fg("warning", text),
++			tableRule: (text: string) => theme.fg("border", text),
++			taskAccent: (text: string) => theme.fg("accent", text),
++			taskDone: (text: string) => theme.fg("muted", theme.strikethrough(text)),
++			dim: (text: string) => theme.fg("dim", text),
++			strongColor: (text: string) => theme.fg("text", text),
++			codeHeader: (text: string) => theme.fg("muted", text),
++			codeCommand: (text: string) => theme.fg("syntaxFunction", text),
++			codeFlag: (text: string) => theme.fg("syntaxKeyword", text),
++			codeString: (text: string) => theme.fg("syntaxString", text),
++			codeComment: (text: string) => theme.fg("syntaxComment", text),
++			codeText: (text: string) => theme.fg("mdCodeBlock", text),
++			success: (text: string) => theme.fg("toolDiffAdded", text),
++			error: (text: string) => theme.fg("toolDiffRemoved", text),
++			warning: (text: string) => theme.fg("warning", text),
++			muted: (text: string) => theme.fg("muted", text),
++			accent: (text: string) => theme.fg("accent", text),
++			link: (text: string) => theme.fg("mdLink", text),
++		},
+ 	};
+ }
+ 
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..36f4288 100644
+index 6487c1c..9083725 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 @@ -1,10 +1,14 @@
@@ -559,8 +594,9 @@ index 6487c1c..36f4288 100644
 +import { fileURLToPath } from "node:url";
  import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
  import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
+-import { copyToClipboard } from "../../utils/clipboard.ts";
 +import { artPngFilePath, exportArtPng, isOrcaSession, orcaRepoRoot } from "../../utils/art-png.ts";
- import { copyToClipboard } from "../../utils/clipboard.ts";
++import { copyHtmlToClipboard, copyToClipboard } from "../../utils/clipboard.ts";
  import { openBrowser } from "../../utils/open-browser.ts";
  import { keyDisplayText } from "./components/keybinding-hints.ts";
  import { theme } from "./theme/theme.ts";
@@ -585,7 +621,7 @@ index 6487c1c..36f4288 100644
  			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
  			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
  			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-@@ -32,7 +43,39 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -32,7 +43,53 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
  				return theme.bg("selectedBg", theme.fg("text", label));
  			},
@@ -593,6 +629,20 @@ index 6487c1c..36f4288 100644
 +			openUrl: (url) => {
 +				if (url.startsWith("pi-png:")) {
 +					exportArtPng(url, undefined, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
++					return;
++				}
++				if (url.startsWith("pi-html:")) {
++					try {
++						const parsed = JSON.parse(Buffer.from(url.slice("pi-html:".length), "base64url").toString("utf8"));
++						const html = typeof parsed?.html === "string" ? parsed.html : "";
++						const text = typeof parsed?.text === "string" ? parsed.text : html;
++						void copyHtmlToClipboard(html, text).then(
++							() => screen?.flash("Copied as HTML!"),
++							() => screen?.flash("Copy failed"),
++						);
++					} catch {
++						screen?.flash("Copy failed");
++					}
 +					return;
 +				}
 +				if (url.startsWith("pi-copy:")) {
@@ -626,7 +676,7 @@ index 6487c1c..36f4288 100644
  			onRightClickPaste: options.onRightClickPaste,
  			copyOnSelect: options.fullscreenCopyOnSelect,
  			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
-@@ -45,6 +88,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -45,6 +102,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				}
  			},
  		});
@@ -803,21 +853,90 @@ index 0000000..70b90ef
 +	child.stdin.on("error", () => {});
 +	child.stdin.end(script);
 +}
+diff --git a/packages/coding-agent/src/utils/clipboard.ts b/packages/coding-agent/src/utils/clipboard.ts
+index 1f30de7..259f668 100644
+--- a/packages/coding-agent/src/utils/clipboard.ts
++++ b/packages/coding-agent/src/utils/clipboard.ts
+@@ -1,3 +1,4 @@
++import { spawn } from "node:child_process";
+ import { randomUUID } from "node:crypto";
+ import { unlinkSync, writeFileSync } from "node:fs";
+ import { platform, tmpdir } from "node:os";
+@@ -148,3 +149,43 @@ export async function copyToClipboard(text: string): Promise<void> {
+ 	}
+ 	throw new Error("Clipboard unavailable");
+ }
++
++/** Write both rich HTML and a plain-text (TSV) fallback to the macOS clipboard, else copy HTML/text. */
++export async function copyHtmlToClipboard(html: string, plainText: string): Promise<void> {
++	if (platform() === "darwin") {
++		const json = JSON.stringify({ html, text: plainText }).replace(
++			/[^\x20-\x7e]/g,
++			(ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
++		);
++		const script = [
++			"ObjC.import('AppKit')",
++			`var data = ${json}`,
++			"var pb = $.NSPasteboard.generalPasteboard",
++			"pb.clearContents",
++			"var okHtml = pb.setStringForType($(data.html), $.NSPasteboardTypeHTML)",
++			"var okText = pb.setStringForType($(data.text), $.NSPasteboardTypeString)",
++			"if (!okHtml && !okText) throw new Error('Clipboard write failed')",
++		].join("\n");
++		const ok = await new Promise<boolean>((resolve) => {
++			const child = spawn("/usr/bin/osascript", ["-l", "JavaScript"], { stdio: ["pipe", "ignore", "ignore"] });
++			const timer = setTimeout(() => {
++				try {
++					child.kill();
++				} catch {}
++				resolve(false);
++			}, 5000);
++			child.on("error", () => {
++				clearTimeout(timer);
++				resolve(false);
++			});
++			child.on("exit", (code) => {
++				clearTimeout(timer);
++				resolve(code === 0);
++			});
++			child.stdin.on("error", () => {});
++			child.stdin.end(script);
++		});
++		if (ok) return;
++	}
++	await copyToClipboard(html);
++}
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index 62d9a3c..b4b0ab7 100644
+index 62d9a3c..311ae8f 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -3,10 +3,49 @@ import markedCjkFriendly from "marked-cjk-friendly";
+@@ -3,10 +3,65 @@ import markedCjkFriendly from "marked-cjk-friendly";
  import { renderLatex } from "../latex.ts";
  import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
  import type { Component } from "../tui.ts";
 -import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 +import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
++import {
++	alignCellText,
++	analyzeSmartTable,
++	CELL_BR_RE,
++	highlightInlineProse,
++	highlightShellLine,
++	isShellLanguage,
++	type PrismantisThemeHooks,
++	richTableHtml,
++	tableTsv,
++	TAG_LINE_RE,
++} from "./prismantis-markdown.ts";
  
  const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
  
 +function copyUrl(text: string): string {
 +	return "pi-copy:" + Buffer.from(text, "utf8").toString("base64url");
++}
++
++function htmlUrl(html: string, text: string): string {
++	return "pi-html:" + Buffer.from(JSON.stringify({ html, text }), "utf8").toString("base64url");
 +}
 +
 +function copyButton(theme: MarkdownTheme, text: string, label = "⧉ copy"): string {
@@ -858,7 +977,7 @@ index 62d9a3c..b4b0ab7 100644
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -361,6 +400,14 @@ export interface MarkdownTheme {
+@@ -361,6 +416,16 @@ export interface MarkdownTheme {
  	highlightCode?: (code: string, lang?: string) => string[];
  	/** Prefix applied to each rendered code block line (default: "  ") */
  	codeBlockIndent?: string;
@@ -870,10 +989,21 @@ index 62d9a3c..b4b0ab7 100644
 +		fileUrl: (payloadUrl: string) => string | undefined;
 +		prefetch: (payloadUrl: string) => void;
 +	};
++	/** Prismantis formatting & semantic highlighting hooks (optional). */
++	prismantis?: PrismantisThemeHooks;
  }
  
  export interface MarkdownOptions {
-@@ -459,7 +506,7 @@ export class Markdown implements Component {
+@@ -377,6 +442,8 @@ export interface MarkdownOptions {
+ interface InlineStyleContext {
+ 	applyText: (text: string) => string;
+ 	stylePrefix: string;
++	highlightProse?: boolean;
++	tableCell?: boolean;
+ }
+ 
+ /** A top-level block of the last render, keyed by its source, reused by the next render. */
+@@ -459,7 +526,7 @@ export class Markdown implements Component {
  
  		// Calculate available width for content (subtract horizontal padding)
  		const contentWidth = Math.max(1, width - this.paddingX * 2);
@@ -882,7 +1012,7 @@ index 62d9a3c..b4b0ab7 100644
  
  		// Don't render anything if there's no actual text
  		if (!text || text.trim() === "") {
-@@ -472,6 +519,19 @@ export class Markdown implements Component {
+@@ -472,6 +539,19 @@ export class Markdown implements Component {
  			return result;
  		}
  
@@ -902,7 +1032,117 @@ index 62d9a3c..b4b0ab7 100644
  		// Replace tabs with 3 spaces for consistent rendering
  		const normalizedText = text.replace(/\t/g, "   ");
  
-@@ -747,7 +807,7 @@ export class Markdown implements Component {
+@@ -654,6 +734,7 @@ export class Markdown implements Component {
+ 		return {
+ 			applyText: (text: string) => this.applyDefaultStyle(text),
+ 			stylePrefix: this.getDefaultStylePrefix(),
++			highlightProse: Boolean(this.theme.prismantis) && !this.defaultTextStyle?.italic,
+ 		};
+ 	}
+ 
+@@ -668,6 +749,47 @@ export class Markdown implements Component {
+ 		switch (token.type) {
+ 			case "heading": {
+ 				const headingLevel = token.depth;
++				const p = this.theme.prismantis;
++				if (p) {
++					const hStyle = p.headingStyle ?? "banner";
++					const useStrong = hStyle === "banner" && headingLevel >= 4 && typeof p.strongColor === "function";
++					const baseColor = useStrong ? p.strongColor! : (t: string) => this.theme.heading(t);
++					const headingStyleFn =
++						hStyle === "underline" && headingLevel <= 2
++							? (text: string) => baseColor(this.theme.bold(this.theme.underline(text)))
++							: (text: string) => baseColor(this.theme.bold(text));
++					const headingStyleContext: InlineStyleContext = {
++						applyText: headingStyleFn,
++						stylePrefix: this.getStylePrefix(headingStyleFn),
++						highlightProse: false,
++					};
++					let headingText = this.renderInlineTokens(token.tokens || [], headingStyleContext);
++					if (hStyle === "uppercase" && headingLevel === 1) {
++						headingText = headingText.toUpperCase();
++					}
++					if (hStyle === "banner" && headingLevel === 1 && width >= 6) {
++						const innerLines = wrapTextWithAnsi(headingText, Math.max(1, width - 4));
++						const boxW = Math.min(width - 2, Math.max(1, ...innerLines.map((l) => visibleWidth(l))) + 2);
++						const bar = "━".repeat(boxW);
++						lines.push(headingStyleFn(`┏${bar}┓`));
++						for (const inner of innerLines) {
++							const padR = " ".repeat(Math.max(0, boxW - 2 - visibleWidth(inner)));
++							lines.push(headingStyleFn("┃ ") + inner + headingStyleFn(`${padR} ┃`));
++						}
++						lines.push(headingStyleFn(`┗${bar}┛`));
++					} else if (hStyle === "banner" && headingLevel === 2) {
++						const wrapped = wrapTextWithAnsi(headingText, Math.max(1, width));
++						lines.push(...wrapped);
++						const ruleLen = Math.max(1, Math.min(width, ...wrapped.map((l) => visibleWidth(l))));
++						lines.push(this.theme.heading("━".repeat(ruleLen)));
++					} else {
++						lines.push(headingText);
++					}
++					if (nextTokenType && nextTokenType !== "space") {
++						lines.push("");
++					}
++					break;
++				}
+ 				const headingPrefix = `${"#".repeat(headingLevel)} `;
+ 
+ 				// Build a heading-specific style context so inline tokens (codespan, bold, etc.)
+@@ -728,7 +850,53 @@ export class Markdown implements Component {
+ 			}
+ 
+ 			case "code": {
++				const p = this.theme.prismantis;
+ 				const indent = this.theme.codeBlockIndent ?? "  ";
++				if (p) {
++					const rawLines: string[] = token.text.split("\n");
++					const numbered = rawLines.length >= 10 && rawLines.length <= 400;
++					const numWidth = numbered ? String(rawLines.length).length : 0;
++					const gutterWidth = numbered ? numWidth + 2 : visibleWidth(indent);
++					const showNumbers = numbered && width >= gutterWidth + 12;
++
++					let styledLines: string[];
++					if (isShellLanguage(token.lang)) {
++						styledLines = rawLines.map((line) => highlightShellLine(line, p));
++					} else if (this.theme.highlightCode && token.lang) {
++						const key = `${token.lang ?? ""}\0${token.text}`;
++						let highlighted = this.blockHighlightedCode?.get(key);
++						if (!highlighted) {
++							highlighted = this.theme.highlightCode(token.text, token.lang);
++							this.blockHighlightedCode?.set(key, highlighted);
++						}
++						styledLines = highlighted;
++					} else {
++						styledLines = rawLines.map((codeLine) => this.theme.codeBlock(codeLine));
++					}
++
++					const bodyRows = styledLines.map((line, idx) => {
++						const prefix = showNumbers
++							? (p.dim ?? this.theme.codeBlockBorder)(`${String(idx + 1).padStart(numWidth)}  `)
++							: indent;
++						return `${prefix}${line}`;
++					});
++
++					const headerFn = p.codeHeader ?? this.theme.codeBlockBorder;
++					const headerLeft = headerFn(`── ${token.lang || "code"}`);
++					const btnPlain = "⧉ copy";
++					const maxBodyWidth = Math.max(0, ...bodyRows.map(visibleWidth));
++					const targetWidth = Math.min(
++						width,
++						Math.max(visibleWidth(headerLeft) + 4 + visibleWidth(btnPlain), maxBodyWidth),
++					);
++					const gap = Math.max(2, targetWidth - visibleWidth(headerLeft) - visibleWidth(btnPlain));
++					lines.push(`${headerLeft}${" ".repeat(gap)}${copyButton(this.theme, token.text)}`);
++					lines.push(...bodyRows);
++					if (nextTokenType && nextTokenType !== "space") {
++						lines.push("");
++					}
++					break;
++				}
+ 				lines.push(this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`));
+ 				if (this.theme.highlightCode) {
+ 					const key = `${token.lang ?? ""}\0${token.text}`;
+@@ -747,7 +915,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
@@ -911,7 +1151,47 @@ index 62d9a3c..b4b0ab7 100644
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -930,7 +990,7 @@ export class Markdown implements Component {
+@@ -845,7 +1013,13 @@ export class Markdown implements Component {
+ 			case "html":
+ 				// Render HTML as plain text (escaped for terminal), without its comments
+ 				if ("raw" in token && typeof token.raw === "string") {
+-					lines.push(this.applyBlockTextStyle(stripHtmlComments(token.raw).trim(), styleContext));
++					const trimmed = stripHtmlComments(token.raw).trim();
++					const p = this.theme.prismantis;
++					if (p && TAG_LINE_RE.test(trimmed)) {
++						lines.push((p.dim ?? this.theme.codeBlockBorder)(trimmed));
++					} else {
++						lines.push(this.applyBlockTextStyle(trimmed, styleContext));
++					}
+ 				}
+ 				break;
+ 
+@@ -868,8 +1042,14 @@ export class Markdown implements Component {
+ 		let result = "";
+ 		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
+ 		const { applyText, stylePrefix } = resolvedStyleContext;
++		const p = this.theme.prismantis;
+ 		const applyTextWithNewlines = (text: string): string => {
+ 			const segments: string[] = text.split("\n");
++			if (p && resolvedStyleContext.highlightProse) {
++				return segments
++					.map((segment: string) => highlightInlineProse(segment, p, stylePrefix, applyText))
++					.join("\n");
++			}
+ 			return segments.map((segment: string) => applyText(segment)).join("\n");
+ 		};
+ 
+@@ -919,7 +1099,8 @@ export class Markdown implements Component {
+ 
+ 				case "em": {
+ 					const italicContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
+-					result += this.theme.italic(italicContent) + stylePrefix;
++					const em = this.theme.italic(italicContent);
++					result += (p?.emphasis ? p.emphasis(em) : em) + stylePrefix;
+ 					break;
+ 				}
+ 
+@@ -930,7 +1111,7 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const styledLink = this.theme.link(this.theme.underline(linkText));
@@ -920,27 +1200,217 @@ index 62d9a3c..b4b0ab7 100644
  						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
  						// so we always show only the link text regardless of whether it matches href.
  						result += hyperlink(styledLink, token.href) + stylePrefix;
-@@ -1199,6 +1259,10 @@ export class Markdown implements Component {
+@@ -960,9 +1141,11 @@ export class Markdown implements Component {
+ 				}
+ 
+ 				case "html":
+-					// Render inline HTML as plain text; comments are hidden
++					// Render inline HTML as plain text; comments are hidden, <br> breaks lines in table cells
+ 					if (token.raw.startsWith("<!--")) {
+ 						dropLeadingSpace = i === 0 || /[ \t]$/.test(tokens[i - 1].raw);
++					} else if (resolvedStyleContext.tableCell && CELL_BR_RE.test(token.raw.trim())) {
++						result += "\n";
+ 					} else {
+ 						result += applyTextWithNewlines(token.raw);
+ 					}
+@@ -999,9 +1182,22 @@ export class Markdown implements Component {
+ 	private renderList(token: Tokens.List, depth: number, width: number, styleContext?: InlineStyleContext): string[] {
+ 		const lines: string[] = [];
+ 		const indent = "    ".repeat(depth);
++		const p = this.theme.prismantis;
+ 		// Use the list's start property (defaults to 1 for ordered lists)
+ 		const startNumber = typeof token.start === "number" ? token.start : 1;
+ 
++		if (p && depth === 0) {
++			const tasks = token.items.filter((item) => item.task);
++			if (tasks.length > 0) {
++				const done = tasks.filter((item) => item.checked).length;
++				const filled = Math.round((done / tasks.length) * 20);
++				const barFn = p.taskAccent ?? this.theme.listBullet;
++				const restFn = p.dim ?? this.theme.listBullet;
++				const countFn = p.muted ?? this.theme.listBullet;
++				lines.push(`${barFn("━".repeat(filled))}${restFn("─".repeat(20 - filled))} ${countFn(`${done}/${tasks.length} done`)}`);
++			}
++		}
++
+ 		for (let i = 0; i < token.items.length; i++) {
+ 			const item = token.items[i];
+ 			const isLastItem = i === token.items.length - 1;
+@@ -1009,14 +1205,20 @@ export class Markdown implements Component {
+ 				? this.options.preserveOrderedListMarkers
+ 					? (this.getOrderedListMarker(item) ?? `${startNumber + i}. `)
+ 					: `${startNumber + i}. `
+-				: this.options.preserveOrderedListMarkers
+-					? (this.getUnorderedListMarker(item) ?? "- ")
+-					: "- ";
+-			const taskMarker = item.task ? `[${item.checked ? "x" : " "}] ` : "";
++				: p && !this.options.preserveOrderedListMarkers && p.listMarker !== "dash"
++					? depth === 0
++						? "• "
++						: "◦ "
++					: this.options.preserveOrderedListMarkers
++						? (this.getUnorderedListMarker(item) ?? "- ")
++						: "- ";
++			const taskMarker = item.task ? `[${item.checked ? (p ? "✓" : "x") : " "}] ` : "";
+ 			const marker = bullet + taskMarker;
+-			const firstPrefix = indent + this.theme.listBullet(marker) + (styleContext?.stylePrefix ?? "");
++			const bulletFn = p && item.task && item.checked ? (p.taskAccent ?? this.theme.listBullet) : this.theme.listBullet;
++			const firstPrefix = indent + bulletFn(marker) + (styleContext?.stylePrefix ?? "");
+ 			const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
+ 			const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
++			const strikeDone = Boolean(p && item.task && item.checked && p.taskDone);
+ 			let renderedAnyLine = false;
+ 
+ 			for (const itemToken of item.tokens) {
+@@ -1030,7 +1232,8 @@ export class Markdown implements Component {
+ 				for (const line of itemLines) {
+ 					for (const wrappedLine of wrapTextWithAnsi(line, itemWidth)) {
+ 						const linePrefix = renderedAnyLine ? continuationPrefix : firstPrefix;
+-						lines.push(linePrefix + wrappedLine);
++						const body = strikeDone ? p!.taskDone!(stripTerminalSequences(wrappedLine)) : wrappedLine;
++						lines.push(linePrefix + body);
+ 						renderedAnyLine = true;
+ 					}
+ 				}
+@@ -1108,25 +1311,40 @@ export class Markdown implements Component {
+ 			return fallbackLines;
+ 		}
+ 
++		const p = this.theme.prismantis;
++		const cellStyleContext: InlineStyleContext = p
++			? { ...(styleContext ?? this.getDefaultInlineStyleContext()), tableCell: true }
++			: (styleContext ?? this.getDefaultInlineStyleContext());
++		const headerStyleContext: InlineStyleContext = p
++			? { applyText: (s: string) => s, stylePrefix: "", highlightProse: false, tableCell: true }
++			: cellStyleContext;
++
+ 		const maxUnbrokenWordWidth = 30;
++		const maxLineWidth = (text: string) => Math.max(0, ...text.split("\n").map((seg) => visibleWidth(seg)));
+ 
+ 		// Calculate natural column widths (what each column needs without constraints)
+ 		const naturalWidths: number[] = [];
+ 		const minWordWidths: number[] = [];
++		const plainHeaders: string[] = [];
+ 		for (let i = 0; i < numCols; i++) {
+-			const headerText = this.renderInlineTokens(token.header[i].tokens || [], styleContext);
+-			naturalWidths[i] = visibleWidth(headerText);
++			const headerText = this.renderInlineTokens(token.header[i].tokens || [], headerStyleContext);
++			plainHeaders.push(stripTerminalSequences(headerText).replace(/\n/g, " "));
++			naturalWidths[i] = maxLineWidth(headerText);
+ 			minWordWidths[i] = Math.max(1, this.getLongestWordWidth(headerText, maxUnbrokenWordWidth));
+ 		}
++		const plainRows: string[][] = [];
+ 		for (const row of token.rows) {
++			const plainRow: string[] = [];
+ 			for (let i = 0; i < row.length; i++) {
+-				const cellText = this.renderInlineTokens(row[i].tokens || [], styleContext);
+-				naturalWidths[i] = Math.max(naturalWidths[i] || 0, visibleWidth(cellText));
++				const cellText = this.renderInlineTokens(row[i].tokens || [], cellStyleContext);
++				plainRow.push(stripTerminalSequences(cellText).replace(/\n/g, " "));
++				naturalWidths[i] = Math.max(naturalWidths[i] || 0, maxLineWidth(cellText));
+ 				minWordWidths[i] = Math.max(
+ 					minWordWidths[i] || 1,
+ 					this.getLongestWordWidth(cellText, maxUnbrokenWordWidth),
+ 				);
+ 			}
++			plainRows.push(plainRow);
+ 		}
+ 
+ 		let minColumnWidths = minWordWidths;
+@@ -1199,46 +1417,66 @@ export class Markdown implements Component {
  			}
  		}
  
 +		// Copy buttons sit right-aligned above the table (⧉ md / ⧉ art / ⧉ html).
 +		const tableStart = lines.length;
 +		const tableWidth = 3 * numCols + 1 + columnWidths.reduce((sum, w) => sum + w, 0);
++		const ruleFn = p?.tableRule ?? ((s: string) => s);
++		const vBar = ruleFn("│");
++		const smart = p ? analyzeSmartTable(plainHeaders, plainRows, p) : { cellColors: new Map(), footerLines: [] };
 +
  		// Render top border
  		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
- 		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
-@@ -1249,6 +1313,24 @@ export class Markdown implements Component {
+-		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
++		lines.push(ruleFn(`┌─${topBorderCells.join("─┬─")}─┐`));
+ 
+ 		// Render header with wrapping
+ 		const headerCellLines: string[][] = token.header.map((cell, i) => {
+-			const text = this.renderInlineTokens(cell.tokens || [], styleContext);
+-			return this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix);
++			const text = this.renderInlineTokens(cell.tokens || [], headerStyleContext);
++			return this.wrapCellText(text, columnWidths[i], headerStyleContext.stylePrefix);
+ 		});
+ 		const headerLineCount = Math.max(...headerCellLines.map((c) => c.length));
+ 
+ 		for (let lineIdx = 0; lineIdx < headerLineCount; lineIdx++) {
+ 			const rowParts = headerCellLines.map((cellLines, colIdx) => {
+ 				const text = cellLines[lineIdx] || "";
+-				const padded = text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
+-				return this.theme.bold(padded);
++				const aligned = p
++					? alignCellText(text, columnWidths[colIdx], token.align[colIdx])
++					: text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
++				const bold = this.theme.bold(aligned);
++				return p?.tableHeader ? p.tableHeader(bold) : bold;
+ 			});
+-			lines.push(`│ ${rowParts.join(" │ ")} │`);
++			lines.push(`${vBar} ${rowParts.join(` ${vBar} `)} ${vBar}`);
+ 		}
+ 
+-		// Render separator
++		// Render header separator (double line in prismantis mode)
++		const headerSep = p
++			? ruleFn(`╞═${columnWidths.map((w) => "═".repeat(w)).join("═╪═")}═╡`)
++			: ruleFn(`├─${columnWidths.map((w) => "─".repeat(w)).join("─┼─")}─┤`);
+ 		const separatorCells = columnWidths.map((w) => "─".repeat(w));
+-		const separatorLine = `├─${separatorCells.join("─┼─")}─┤`;
+-		lines.push(separatorLine);
++		const separatorLine = ruleFn(`├─${separatorCells.join("─┼─")}─┤`);
++		lines.push(headerSep);
+ 
+ 		// Render rows with wrapping
+ 		for (let rowIndex = 0; rowIndex < token.rows.length; rowIndex++) {
+ 			const row = token.rows[rowIndex];
+ 			const rowCellLines: string[][] = row.map((cell, i) => {
+-				const text = this.renderInlineTokens(cell.tokens || [], styleContext);
+-				return this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix);
++				const smartFn = smart.cellColors.get(`${rowIndex}:${i}`);
++				const hasCustomInline = (cell.tokens || []).some((t) => t.type === "link" || t.type === "codespan");
++				const text =
++					smartFn && !hasCustomInline
++						? smartFn(plainRows[rowIndex]?.[i] ?? cell.text)
++						: this.renderInlineTokens(cell.tokens || [], cellStyleContext);
++				return this.wrapCellText(text, columnWidths[i], cellStyleContext.stylePrefix);
+ 			});
+ 			const rowLineCount = Math.max(...rowCellLines.map((c) => c.length));
+ 
+ 			for (let lineIdx = 0; lineIdx < rowLineCount; lineIdx++) {
+ 				const rowParts = rowCellLines.map((cellLines, colIdx) => {
+ 					const text = cellLines[lineIdx] || "";
+-					return text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
++					return p
++						? alignCellText(text, columnWidths[colIdx], token.align[colIdx])
++						: text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
+ 				});
+-				lines.push(`│ ${rowParts.join(" │ ")} │`);
++				lines.push(`${vBar} ${rowParts.join(` ${vBar} `)} ${vBar}`);
+ 			}
+ 
+ 			if (rowIndex < token.rows.length - 1) {
+@@ -1248,7 +1486,30 @@ export class Markdown implements Component {
+ 
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
- 		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
+-		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
++		lines.push(ruleFn(`└─${bottomBorderCells.join("─┴─")}─┘`));
 +		const tableArtLines = lines.slice(tableStart);
 +		const tableArt = stripTerminalSequences(tableArtLines.join("\n"));
 +		const buttons: { label: string; text?: string; url?: string }[] = [
 +			{ label: "⧉ md", text: token.raw },
-+			{ label: "⧉ art", text: tableArt },
-+			{ label: "⧉ html", text: tableHtml(token) },
++			{ label: "⧉ art", text: p ? `\`\`\`\n${tableArt}\n\`\`\`` : tableArt },
++			p
++				? { label: "⧉ html", url: htmlUrl(richTableHtml(token), tableTsv(token)) }
++				: { label: "⧉ html", text: tableHtml(token) },
 +		];
 +		if (process.platform === "darwin") {
 +			const payload = Buffer.from(JSON.stringify({ lines: tableArtLines, columns: tableWidth }), "utf8").toString("base64url");
@@ -953,6 +1423,442 @@ index 62d9a3c..b4b0ab7 100644
 +			}
 +		}
 +		lines.splice(tableStart, 0, copyLinksRow(this.theme, buttons, tableWidth));
++		for (const foot of smart.footerLines) {
++			lines.push(foot);
++		}
  
  		if (nextTokenType && nextTokenType !== "space") {
  			lines.push(""); // Add spacing after table
+diff --git a/packages/tui/src/components/prismantis-markdown.ts b/packages/tui/src/components/prismantis-markdown.ts
+new file mode 100644
+index 0000000..10dc9c1
+--- /dev/null
++++ b/packages/tui/src/components/prismantis-markdown.ts
+@@ -0,0 +1,427 @@
++import type { Tokens } from "marked";
++import { stripTerminalSequences, visibleWidth } from "../utils.ts";
++
++export interface PrismantisThemeHooks {
++	headingStyle?: "banner" | "bold" | "underline" | "uppercase";
++	listMarker?: "dots" | "dash";
++	taskStyle?: "checks" | "ticks" | "box" | "progress";
++	highlightNumbers?: boolean;
++	highlightPaths?: boolean;
++	emphasis?: (text: string) => string;
++	number?: (text: string) => string;
++	path?: (text: string) => string;
++	tableHeader?: (text: string) => string;
++	tableRule?: (text: string) => string;
++	tableText?: (text: string) => string;
++	taskAccent?: (text: string) => string;
++	taskDone?: (text: string) => string;
++	dim?: (text: string) => string;
++	strongColor?: (text: string) => string;
++	codeHeader?: (text: string) => string;
++	codeCommand?: (text: string) => string;
++	codeFlag?: (text: string) => string;
++	codeString?: (text: string) => string;
++	codeComment?: (text: string) => string;
++	codeText?: (text: string) => string;
++	success?: (text: string) => string;
++	error?: (text: string) => string;
++	warning?: (text: string) => string;
++	muted?: (text: string) => string;
++	accent?: (text: string) => string;
++	link?: (text: string) => string;
++}
++
++const NUMBER_RE =
++	/(?<![\w.#/-]|\d[.,:])((?:(?<!\p{L})-(?=\d))?v?\d+(?:[.,:]\d+)*(?:%|ms|s|m|h|d|Gi|Mi|GB|MB|KB|x)?)(?![\w/])/gu;
++const PATH_RE = /(?<![\w/.:])((?:~|\.{1,2})?\/[\w.@+-]+(?:\/[\w.@+-]*)*)/g;
++
++export const TAG_LINE_RE = /^\s*<\/?(?!br\b(?!>))[a-z][\w-]*(?:\s[^<>]*)?>\s*$/i;
++export const CELL_BR_RE = /^<br\s*\/?>$/i;
++
++/** Highlight file paths and numbers/units in plain prose segments without touching ANSI codes. */
++export function highlightInlineProse(
++	text: string,
++	hooks: PrismantisThemeHooks,
++	restorePrefix = "",
++	plainWrap?: (s: string) => string,
++): string {
++	const wrapPlain = plainWrap ?? ((s: string) => s);
++	if (!text || text.includes("\x1b")) return wrapPlain(text);
++	const doPaths = hooks.highlightPaths !== false && typeof hooks.path === "function";
++	const doNumbers = hooks.highlightNumbers !== false && typeof hooks.number === "function";
++	if (!doPaths && !doNumbers) return wrapPlain(text);
++
++	const marks: { start: number; end: number; kind: "path" | "number" }[] = [];
++	if (doPaths) {
++		for (const m of text.matchAll(PATH_RE)) {
++			if (m.index === undefined) continue;
++			marks.push({ start: m.index, end: m.index + m[0].length, kind: "path" });
++		}
++	}
++	if (doNumbers) {
++		for (const m of text.matchAll(NUMBER_RE)) {
++			if (m.index === undefined) continue;
++			const start = m.index;
++			const end = start + m[0].length;
++			if (!marks.some((p) => start < p.end && end > p.start)) {
++				marks.push({ start, end, kind: "number" });
++			}
++		}
++	}
++	if (marks.length === 0) return wrapPlain(text);
++	marks.sort((a, b) => a.start - b.start);
++
++	let out = "";
++	let at = 0;
++	for (const m of marks) {
++		if (m.start > at) out += wrapPlain(text.slice(at, m.start));
++		const slice = text.slice(m.start, m.end);
++		const fn = m.kind === "path" ? hooks.path! : hooks.number!;
++		out += fn(slice) + restorePrefix;
++		at = m.end;
++	}
++	if (at < text.length) out += wrapPlain(text.slice(at));
++	return out;
++}
++
++const SHELL_LANGS = new Set(["sh", "bash", "zsh", "shell", "console", "fish"]);
++const BOX_DRAWING_RE = /[\u2500-\u257f]/;
++const SHELL_COMMENT_RE = /^\s*#/;
++const SHELL_RESET_TOKENS = new Set(["|", "||", "&&", ";", ">", ">>", "<", "$(", "(", "{"]);
++const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
++
++export function isShellLanguage(lang?: string): boolean {
++	return Boolean(lang && SHELL_LANGS.has(lang.toLowerCase()));
++}
++
++/** Highlight a single shell line (command, flags, quoted strings, and comments). */
++export function highlightShellLine(line: string, hooks: PrismantisThemeHooks): string {
++	const plain = hooks.codeText ?? ((s: string) => s);
++	if (!line || BOX_DRAWING_RE.test(line)) return plain(line);
++	if (SHELL_COMMENT_RE.test(line)) return (hooks.codeComment ?? plain)(line);
++
++	const parts = line.split(/("[^"]*"|'[^']*'|\s+)/).filter((p) => p !== "");
++	let expectCommand = true;
++	let inComment = false;
++	let out = "";
++
++	for (const part of parts) {
++		if (inComment) {
++			out += (hooks.codeComment ?? plain)(part);
++			continue;
++		}
++		if (/^\s+$/.test(part)) {
++			out += part;
++			continue;
++		}
++		if (part.startsWith("#")) {
++			inComment = true;
++			out += (hooks.codeComment ?? plain)(part);
++			continue;
++		}
++		if (SHELL_RESET_TOKENS.has(part)) {
++			expectCommand = true;
++			out += (hooks.codeFlag ?? plain)(part);
++			continue;
++		}
++		if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
++			out += (hooks.codeString ?? plain)(part);
++			expectCommand = false;
++			continue;
++		}
++		if (part.startsWith("-")) {
++			out += (hooks.codeFlag ?? plain)(part);
++			expectCommand = false;
++			continue;
++		}
++		if (expectCommand) {
++			if (ENV_ASSIGN_RE.test(part)) {
++				out += plain(part);
++			} else {
++				out += (hooks.codeCommand ?? plain)(part);
++				expectCommand = false;
++			}
++			continue;
++		}
++		out += plain(part);
++	}
++	return out;
++}
++
++// ---- Smart table detection (status, test report, benchmark, schema) ----
++
++export interface SmartTableResult {
++	cellColors: Map<string, (text: string) => string>;
++	footerLines: string[];
++}
++
++const STATUS_HEADER_RE = /\b(status|state|result|outcome|check|verdict)\b/i;
++const DURATION_HEADER_RE = /\b(time|duration|elapsed|latency)\b/i;
++const DURATION_VALUE_RE = /^(\d+(?:\.\d+)?)\s*(ms|s|m|min)$/i;
++
++type StatusKind = "good" | "bad" | "warn" | "idle";
++const STATUS_GOOD = /^(?:✓|✔|pass(?:ed)?|ok|healthy|success|done|green|up|online|clean)$/i;
++const STATUS_BAD = /^(?:✗|✘|×|fail(?:ed)?|error|broken|down|offline|crashed|critical)$/i;
++const STATUS_WARN = /^(?:▲|⚠|warn(?:ing)?|degraded|flaky|unstable|slow)$/i;
++const STATUS_IDLE = /^(?:●|○|◷|pending|running|queued|skip(?:ped)?|paused|idle|wait(?:ing)?|n\/a)$/i;
++
++function classifyStatus(raw: string): StatusKind | undefined {
++	const text = raw.trim();
++	if (!text) return undefined;
++	if (STATUS_GOOD.test(text)) return "good";
++	if (STATUS_BAD.test(text)) return "bad";
++	if (STATUS_WARN.test(text)) return "warn";
++	if (STATUS_IDLE.test(text)) return "idle";
++	return undefined;
++}
++
++function parseDurationMs(raw: string): number | undefined {
++	const m = DURATION_VALUE_RE.exec(raw.trim());
++	if (!m) return undefined;
++	const n = Number(m[1]);
++	const unit = m[2]!.toLowerCase();
++	if (unit === "ms") return n;
++	if (unit === "s") return n * 1000;
++	return n * 60_000;
++}
++
++function formatDurationMs(ms: number): string {
++	if (ms < 1000) return `${Math.round(ms)}ms`;
++	if (ms < 60_000) return `${(ms / 1000).toFixed(1).replace(/\.0$/, "")}s`;
++	return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")}m`;
++}
++
++const BENCH_HEADER_RE = /\b(change|delta|diff|vs|gain|speedup)\b/i;
++const HIGHER_BETTER_RE = /\b(req\/s|rps|ops|qps|throughput|score|hit|speedup|fps|tok\/s)\b/i;
++const PCT_RE = /^([+-−])(\d+(?:\.\d+)?)\s*%$/;
++
++const SCHEMA_TYPE_COL_RE = /\b(type|datatype|data\s*type)\b/i;
++const SCHEMA_KEY_COL_RE = /\b(key|keys|constraint|index)\b/i;
++const SCHEMA_CONTEXT_RE = /\b(column|field|col|table|default|nullable)\b/i;
++const SQL_TEXT_TYPE_RE = /\b(var)?char|text|string|clob|citext|enum/i;
++const SQL_NUM_TYPE_RE = /\b(small|big|tiny|medium)?int(eger)?|serial|float|double|real|decimal|numeric|number/i;
++const SQL_BOOL_TYPE_RE = /\bbool(ean)?|bit\b/i;
++const SQL_TIME_TYPE_RE = /\b(time(stamp)?|date(time)?|interval|uuid)\b/i;
++const SPARK_BARS = "▁▂▃▄▅▆▇█";
++
++export function analyzeSmartTable(
++	headers: readonly string[],
++	rows: readonly (readonly string[])[],
++	hooks: PrismantisThemeHooks,
++): SmartTableResult {
++	const cellColors = new Map<string, (text: string) => string>();
++	const footerLines: string[] = [];
++	if (rows.length === 0) return { cellColors, footerLines };
++
++	const keyOf = (r: number, c: number) => `${r}:${c}`;
++	const goodFn = hooks.success;
++	const badFn = hooks.error;
++	const warnFn = hooks.warning;
++	const idleFn = hooks.muted;
++	const kindColor = (kind: StatusKind) =>
++		kind === "good" ? goodFn : kind === "bad" ? badFn : kind === "warn" ? warnFn : idleFn;
++
++	// 1. Status / Test matrix
++	let statusCol = -1;
++	for (let c = 0; c < headers.length; c++) {
++		const classified = rows.map((r) => classifyStatus(r[c] ?? "")).filter(Boolean);
++		if (
++			(STATUS_HEADER_RE.test(headers[c]!) && classified.length >= Math.ceil(rows.length / 2)) ||
++			(classified.length === rows.length && rows.length >= 2)
++		) {
++			statusCol = c;
++			break;
++		}
++	}
++	if (statusCol >= 0) {
++		let good = 0;
++		let bad = 0;
++		let warn = 0;
++		let idle = 0;
++		for (let r = 0; r < rows.length; r++) {
++			const kind = classifyStatus(rows[r]![statusCol] ?? "");
++			if (!kind) continue;
++			if (kind === "good") good++;
++			else if (kind === "bad") bad++;
++			else if (kind === "warn") warn++;
++			else idle++;
++			const fn = kindColor(kind);
++			if (fn) cellColors.set(keyOf(r, statusCol), fn);
++		}
++		// Check for duration column -> test report summary
++		let durCol = -1;
++		for (let c = 0; c < headers.length; c++) {
++			if (c === statusCol) continue;
++			const parsed = rows.map((r) => parseDurationMs(r[c] ?? "")).filter((v) => v !== undefined);
++			if (DURATION_HEADER_RE.test(headers[c]!) && parsed.length > 0) {
++				durCol = c;
++				break;
++			}
++		}
++		const parts: string[] = [];
++		const total = good + bad + warn + idle;
++		if (durCol >= 0 && total > 0) {
++			const pct = Math.round((good / total) * 100);
++			const sumMs = rows.reduce((sum, r) => sum + (parseDurationMs(r[durCol] ?? "") ?? 0), 0);
++			if (good > 0) parts.push((goodFn ?? ((s: string) => s))(`✓ ${good} of ${total} (${pct}%)`));
++			if (bad > 0) parts.push((badFn ?? ((s: string) => s))(`✗ ${bad}`));
++			if (warn > 0) parts.push((warnFn ?? ((s: string) => s))(`▲ ${warn}`));
++			if (idle > 0) parts.push((idleFn ?? ((s: string) => s))(`● ${idle}`));
++			if (sumMs > 0) parts.push((hooks.muted ?? ((s: string) => s))(`${formatDurationMs(sumMs)} total`));
++		} else if (total > 1) {
++			if (good > 0) parts.push((goodFn ?? ((s: string) => s))(`✓ ${good}`));
++			if (bad > 0) parts.push((badFn ?? ((s: string) => s))(`✗ ${bad}`));
++			if (warn > 0) parts.push((warnFn ?? ((s: string) => s))(`▲ ${warn}`));
++			if (idle > 0) parts.push((idleFn ?? ((s: string) => s))(`● ${idle}`));
++		}
++		if (parts.length > 0) {
++			footerLines.push(parts.join((hooks.muted ?? ((s: string) => s))(" · ")));
++		}
++	}
++
++	// 2. Benchmark delta column (+ sparkline)
++	for (let c = 0; c < headers.length; c++) {
++		if (c === statusCol) continue;
++		const parsed = rows.map((r) => PCT_RE.exec((r[c] ?? "").trim()));
++		const matched = parsed.filter(Boolean);
++		if (matched.length < 2 && !(BENCH_HEADER_RE.test(headers[c]!) && matched.length >= 1)) continue;
++		const higherIsBetter = headers.some((h) => HIGHER_BETTER_RE.test(h));
++		const deltas: number[] = [];
++		for (let r = 0; r < rows.length; r++) {
++			const m = parsed[r];
++			if (!m) continue;
++			const val = (m[1] === "+" ? 1 : -1) * Number(m[2]);
++			deltas.push(val);
++			if (val === 0) continue;
++			const isGood = higherIsBetter ? val > 0 : val < 0;
++			const fn = isGood ? goodFn : badFn;
++			if (fn) cellColors.set(keyOf(r, c), fn);
++		}
++		if (deltas.length >= 2) {
++			const magnitudes = deltas.map((d) => Math.abs(d));
++			const max = Math.max(...magnitudes, 1);
++			const spark = deltas
++				.map((d) => {
++					const idx = Math.min(SPARK_BARS.length - 1, Math.round((Math.abs(d) / max) * (SPARK_BARS.length - 1)));
++					const ch = SPARK_BARS[idx]!;
++					if (d === 0) return (hooks.muted ?? ((s: string) => s))(ch);
++					const isGood = higherIsBetter ? d > 0 : d < 0;
++					return ((isGood ? goodFn : badFn) ?? ((s: string) => s))(ch);
++				})
++				.join("");
++			footerLines.push(`${(hooks.muted ?? ((s: string) => s))("trend:")} ${spark}`);
++		}
++		break;
++	}
++
++	// 3. Schema table (SQL types + keys)
++	const typeCol = headers.findIndex((h) => SCHEMA_TYPE_COL_RE.test(h));
++	const hasSchemaContext = headers.some((h) => SCHEMA_CONTEXT_RE.test(h));
++	if (typeCol >= 0 && hasSchemaContext) {
++		const keyCol = headers.findIndex((h) => SCHEMA_KEY_COL_RE.test(h));
++		for (let r = 0; r < rows.length; r++) {
++			const typeVal = (rows[r]![typeCol] ?? "").trim();
++			if (typeVal) {
++				let fn: ((s: string) => string) | undefined;
++				if (SQL_TEXT_TYPE_RE.test(typeVal)) fn = hooks.codeString ?? hooks.success;
++				else if (SQL_NUM_TYPE_RE.test(typeVal)) fn = hooks.number;
++				else if (SQL_BOOL_TYPE_RE.test(typeVal)) fn = hooks.emphasis;
++				else if (SQL_TIME_TYPE_RE.test(typeVal)) fn = hooks.link;
++				if (fn) cellColors.set(keyOf(r, typeCol), fn);
++			}
++			if (keyCol >= 0) {
++				const keyVal = (rows[r]![keyCol] ?? "").trim();
++				if (/\bPK\b|PRIMARY/i.test(keyVal) && hooks.accent) cellColors.set(keyOf(r, keyCol), hooks.accent);
++				else if (/\bFK\b|FOREIGN/i.test(keyVal) && hooks.link) cellColors.set(keyOf(r, keyCol), hooks.link);
++				else if (/\b(UNIQUE|INDEX|NOT NULL)\b/i.test(keyVal) && hooks.muted) cellColors.set(keyOf(r, keyCol), hooks.muted);
++			}
++		}
++	}
++
++	return { cellColors, footerLines };
++}
++
++// ---- Rich HTML + TSV table serialization ----
++
++function escapeHtml(text: string): string {
++	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
++}
++
++function inlineTokensToHtml(tokens: readonly Tokens.Generic[] | undefined): string {
++	if (!tokens) return "";
++	let out = "";
++	for (const tok of tokens) {
++		switch (tok.type) {
++			case "strong":
++				out += `<strong>${inlineTokensToHtml(tok.tokens)}</strong>`;
++				break;
++			case "em":
++				out += `<em>${inlineTokensToHtml(tok.tokens)}</em>`;
++				break;
++			case "del":
++				out += `<del>${inlineTokensToHtml(tok.tokens)}</del>`;
++				break;
++			case "codespan":
++				out += `<code>${escapeHtml(String(tok.text ?? ""))}</code>`;
++				break;
++			case "link":
++				out += `<a href="${escapeHtml(String(tok.href ?? ""))}">${inlineTokensToHtml(tok.tokens) || escapeHtml(String(tok.text ?? ""))}</a>`;
++				break;
++			case "br":
++				out += "<br>";
++				break;
++			case "html":
++				out += CELL_BR_RE.test(String(tok.raw ?? "").trim()) ? "<br>" : escapeHtml(String(tok.raw ?? ""));
++				break;
++			case "text":
++				out += tok.tokens ? inlineTokensToHtml(tok.tokens) : escapeHtml(String(tok.text ?? ""));
++				break;
++			default:
++				out += escapeHtml(String(tok.text ?? tok.raw ?? ""));
++		}
++	}
++	return out;
++}
++
++export function richTableHtml(token: Tokens.Table): string {
++	const alignAttr = (idx: number) => {
++		const a = token.align[idx];
++		return a ? ` style="text-align:${a}"` : "";
++	};
++	const row = (cells: Tokens.TableCell[], tag: "th" | "td") =>
++		`  <tr>${cells
++			.map((cell, i) => `<${tag}${alignAttr(i)}>${inlineTokensToHtml(cell.tokens) || escapeHtml(cell.text)}</${tag}>`)
++			.join("")}</tr>`;
++	return [
++		"<table>",
++		"  <thead>",
++		row(token.header, "th"),
++		"  </thead>",
++		"  <tbody>",
++		...token.rows.map((cells) => row(cells, "td")),
++		"  </tbody>",
++		"</table>",
++	].join("\n");
++}
++
++export function tableTsv(token: Tokens.Table): string {
++	const clean = (s: string) =>
++		stripTerminalSequences(s)
++			.replace(/<br\s*\/?>/gi, " ")
++			.replace(/\r?\n/g, " ")
++			.replace(/\t/g, " ")
++			.trim();
++	const lines = [token.header.map((c) => clean(c.text)).join("\t")];
++	for (const r of token.rows) lines.push(r.map((c) => clean(c.text)).join("\t"));
++	return lines.join("\n");
++}
++
++export function alignCellText(text: string, width: number, align: "left" | "center" | "right" | null | undefined): string {
++	const gap = Math.max(0, width - visibleWidth(text));
++	if (align === "right") return " ".repeat(gap) + text;
++	if (align === "center") {
++		const left = Math.floor(gap / 2);
++		return " ".repeat(left) + text + " ".repeat(gap - left);
++	}
++	return text + " ".repeat(gap);
++}

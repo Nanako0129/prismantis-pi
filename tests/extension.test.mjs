@@ -138,4 +138,26 @@ test("/prismantis notifies with help text", async () => {
   assert.match(message, /Installed: prismantis-mono, prismantis-nord/)
   assert.match(message, /```figure/)
   assert.match(message, /\{accent:/)
+  assert.match(message, /\/prismantis copy/)
+})
+
+test("/prismantis copy handles empty branch cleanly", async () => {
+  const { pi, state } = createPi()
+  prismantis(pi)
+  const notifications = []
+  const command = state.commands.get("prismantis")
+  await command.handler("copy", {
+    sessionManager: { getBranch: () => [] },
+    ui: { notify: (message, type) => notifications.push({ message, type }) },
+  })
+  assert.deepEqual(notifications, [{ message: "No assistant reply found to copy.", type: "warning" }])
+
+  notifications.length = 0
+  await command.handler("copy  code", {
+    sessionManager: {
+      getBranch: () => [{ type: "message", message: { role: "assistant", content: "plain reply without code" } }],
+    },
+    ui: { notify: (message, type) => notifications.push({ message, type }) },
+  })
+  assert.deepEqual(notifications, [{ message: "No fenced code block found in the last reply.", type: "warning" }])
 })

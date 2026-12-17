@@ -38,7 +38,14 @@ const session = {
         text: [
           "# Release notes",
           "",
-          "A **bold** line and `inline code`.",
+          "A **bold** line, *soft* note, 250ms in ~/src/app.ts and `inline code`.",
+          "",
+          "| Check | Result |",
+          "|:------|-------:|",
+          "| unit | ✓ |",
+          "",
+          "- [x] Build",
+          "- [ ] Ship",
           "",
           "```figure",
           "{accent:┌─ box ─────┐}",
@@ -76,7 +83,7 @@ const sessionName = `prism-e2e-${process.pid}`;
 function startPi(extraArgs) {
   try { tmux(["kill-session", "-t", sessionName]); } catch {}
   const args = [
-    "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "45",
+    "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "65",
     `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${agentDir} -e ${extPath} --theme ${themesDir} --session ${sessionPath} ${extraArgs}`,
   ];
   tmux(args);
@@ -105,7 +112,7 @@ try {
   const ansiLines = first.ansi.split("\n");
   const boxTop = ansiLines.find((line) => line.includes("box"));
   const okRow = ansiLines.find((line) => line.includes("● ok"));
-  const boxBottom = ansiLines.find((line) => line.includes("└") && !line.includes("box"));
+  const boxBottom = ansiLines.find((line) => line.includes("└────────"));
   if (!boxTop || !boxTop.includes(nordLink)) fail("figure colored with theme", `box top row lacks SGR ${nordLink} (nord link)`);
   else if (!okRow || !okRow.includes(nordOk)) fail("figure colored with theme", `ok row lacks SGR ${nordOk} (nord success)`);
   else if (!boxBottom || !boxBottom.includes(nordLink)) fail("figure colored with theme", `box bottom row lacks SGR ${nordLink} on its own line (hard breaks)`);
@@ -123,6 +130,13 @@ try {
     else pass("copy buttons", "⧉ copy labels with pi-copy OSC8 links rendered (source/art variants present)");
     if (!first.ansi.includes("48;2;56;62;74")) fail("assistant reply background", "patched pi assistant background SGR missing");
     else pass("assistant reply background", "toolPendingBg background applied to the assistant reply");
+    if (!first.plain.includes("┏") || !first.plain.includes("── bash") || !first.plain.includes("╞═") || !first.plain.includes("1/2 done")) {
+      fail("markdown beautify", "expected banner H1, ── bash header, double-line table, or task progress bar");
+    } else if (!first.ansi.includes("pi-html:")) {
+      fail("markdown beautify", "expected pi-html link on table");
+    } else {
+      pass("markdown beautify", "banner H1, ── bash, double-line table + pi-html, and task progress rendered");
+    }
   } else {
     console.log("SKIP patched-pi checks (running stock pi)");
   }
@@ -164,7 +178,7 @@ try {
     writeFileSync(join(framedDir, "settings.json"), JSON.stringify({ messageStyle: "framed" }));
     try { tmux(["kill-session", "-t", sessionName]); } catch {}
     tmux([
-      "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "45",
+      "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "65",
       `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${framedDir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${sessionPath}`,
     ]);
     const framed = await capture();

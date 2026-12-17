@@ -24,7 +24,7 @@ Flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, k
 
 ![Mermaid flowchart and state diagram](docs/images/03-mermaid-flow-state.png)
 
-![Mermaid journey, kanban, gitGraph, and xychart](docs/images/04-mermaid-journey-kanban-git-xy.png)
+![Mermaid kanban, gitGraph, and xychart](docs/images/04-mermaid-kanban-git-xy.png)
 
 ### Code blocks & interactive actions
 
@@ -43,6 +43,12 @@ Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside t
 Switch **Message style** in `/settings` (persisted as `"messageStyle": "framed"` in `~/.pi/agent/settings.json`) to drop background fills on user prompts, assistant replies, and `figure` blocks, drawing rounded frames with dual-tone theme borders instead (`borderAccent` for user prompts, `border` for assistant replies; `thinking` stays unframed without background).
 
 ![Framed message style with borderAccent user frame and border assistant frame](docs/images/07-framed-style.png)
+
+### Markdown beautification
+
+Patched pi brings prismantis' Markdown presentation directly into pi's Markdown renderer: H1 `┏━┓` boxes and H2 `━━━` underlines (`banner`), `•`/`◦` nested bullets, `[✓]` task strikethrough with progress bar, inline number/path/emphasis coloring, `── lang` code block headers with line numbers (`>= 10` lines) and shell token coloring, plus colored double-line (`╞═╪═╡`) tables with column alignment, `<br>` wrapping, smart Status/Test/Benchmark/Schema detection, fenced `⧉ art`, and rich HTML+TSV clipboard copy.
+
+![Markdown beautification with banner headings, colored inline prose, task progress, and smart table](docs/images/08-markdown-beautify.png)
 
 ## Installed pi extensions & packages
 
@@ -113,7 +119,7 @@ pi's extension API renders assistant replies with its own built-in Markdown comp
 - `figure` blocks in color (via `registerMarkdownTransformer`)
 - 17 themes, plus the personal `morning-haze` theme
 - the model-only figure hint (via `before_agent_start`)
-- `/prismantis` help command
+- `/prismantis` help command (plus `/prismantis copy [code]` to copy the last reply or fenced code block)
 
 Not carried over (pi API boundary): code-block cards, table frame styles, prompt/reply bubbles, turn footer, RTL layout. Copy buttons and `▣ png` / Orca `▣ open` are provided by the patched-pi section below. Mermaid diagrams, LaTeX, syntax highlighting, diffs and tool rows are already drawn by pi itself with the active prismantis theme.
 
@@ -123,8 +129,9 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 `patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
 
 - assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on `figure` blocks)
-- markdown links always emit OSC8 links; code blocks get `⧉ copy`, tables get `⧉ md ⧉ art ⧉ html`, diagrams/figures get `⧉ source ⧉ art`
-- `pi-copy:` OSC8 links are handled by pi itself (clicking copies to clipboard)
+- markdown links always emit OSC8 links; code blocks get a `── <lang>` header with `⧉ copy`, line numbers (`>= 10` lines), and shell command/flag coloring; tables get colored double-line (`╞═╪═╡`) headers, column alignment, `<br>` cell breaks, smart Status/Test/Benchmark/Schema coloring, `⧉ md`, fenced `⧉ art`, and rich HTML+TSV `⧉ html`
+- `pi-copy:` and `pi-html:` OSC8 links are handled by pi itself (clicking copies text or rich HTML+TSV to the clipboard)
+- banner headings (`┏━┓` H1 box, `━━━` H2 underline, no `### ` prefix on H3+), `•`/`◦` bullets, `[✓]` task strikethrough + progress bar, and inline number/path/emphasis highlighting
 - `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree as soon as the art renders and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
 - extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
 - GitHub alert blockquotes (`> [!NOTE]` etc.) are rendered by prismantis-pi
@@ -173,7 +180,7 @@ calico-claude's SessionStart hook. The updater self-heals an official npm overwr
 
 ```bash
 node --test tests/*.test.mjs
-PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 10 checks vs stock 7
+PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 11 checks vs stock 7
 ```
 
 ## Acknowledgements

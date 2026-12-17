@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -20,7 +20,9 @@ const helpText = (themes: readonly string[]): string =>
     "prismantis for pi",
     "",
     "Commands:",
-    "  /prismantis  Show this help.",
+    "  /prismantis            Show this help.",
+    "  /prismantis copy       Copy the last assistant reply.",
+    "  /prismantis copy code  Copy the last code block from the last reply.",
     "",
     "Figure blocks:",
     '  Ask the model for a ```figure block (for example: "draw the deploy timeline as a ```figure").',
@@ -31,6 +33,47 @@ const helpText = (themes: readonly string[]): string =>
     ...(themes.length ? [`  Installed: ${themes.join(", ")}`] : []),
     "  Themes are installed as prismantis-<preset> and selected in /settings Theme.",
   ].join("\n")
+
+const writeClipboard = (text: string): boolean => {
+  const candidates: [string, string[]][] =
+    process.platform === "darwin"
+      ? [["pbcopy", []]]
+      : process.platform === "win32"
+        ? [["clip", []]]
+        : [
+            ["wl-copy", []],
+            ["xclip", ["-selection", "clipboard"]],
+            ["xsel", ["--clipboard", "--input"]],
+          ]
+  for (const [cmd, args] of candidates) {
+    const res = spawnSync(cmd, args, { input: text, encoding: "utf8", timeout: 4000 })
+    if (!res.error && res.status === 0) return true
+  }
+  return false
+}
+
+const lastAssistantText = (entries: readonly unknown[]): string | undefined => {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as { type?: string; message?: { role?: string; content?: unknown } } | undefined
+    const msg = entry?.type === "message" ? entry.message : undefined
+    if (msg?.role !== "assistant") continue
+    if (typeof msg.content === "string" && msg.content.trim()) return msg.content.trim()
+    if (Array.isArray(msg.content)) {
+      const parts = msg.content
+        .filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === "object"))
+        .filter((b) => b.type === "text" && typeof b.text === "string" && b.text.trim())
+        .map((b) => b.text!.trim())
+      if (parts.length > 0) return parts.join("\n\n")
+    }
+  }
+  return undefined
+}
+
+const lastCodeBlock = (markdown: string): string | undefined => {
+  const matches = [...markdown.matchAll(/^ {0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gm)]
+  const last = matches.at(-1)
+  return last?.[2]?.replace(/\n$/, "")
+}
 
 export default function prismantis(pi: ExtensionAPI): void {
   let ui: ThemeUI | undefined
@@ -71,8 +114,35 @@ export default function prismantis(pi: ExtensionAPI): void {
   })
 
   pi.registerCommand("prismantis", {
-    description: "Show prismantis help",
-    handler: async (_args, ctx) => {
+    description: "Show prismantis help or copy last reply (/prismantis copy [code])",
+    handler: async (args, ctx) => {
+      const sub = (args ?? "").trim().toLowerCase().replace(/\s+/g, " ")
+      if (sub === "copy" || sub === "copy code") {
+        const entries =
+          typeof (ctx as { sessionManager?: { getBranch?: () => unknown[] } }).sessionManager?.getBranch === "function"
+            ? (ctx as { sessionManager: { getBranch: () => unknown[] } }).sessionManager.getBranch()
+            : []
+        const reply = lastAssistantText(entries)
+        if (!reply) {
+          ctx.ui.notify("No assistant reply found to copy.", "warning")
+          return
+        }
+        const target = sub === "copy code" ? lastCodeBlock(reply) : reply
+        if (target === undefined) {
+          ctx.ui.notify("No fenced code block found in the last reply.", "warning")
+          return
+        }
+        const ok = writeClipboard(target)
+        ctx.ui.notify(
+          ok
+            ? sub === "copy code"
+              ? "Copied last code block to clipboard."
+              : "Copied last reply to clipboard."
+            : "Clipboard copy failed.",
+          ok ? "info" : "error",
+        )
+        return
+      }
       const names = typeof ctx.ui.getAllThemes === "function" ? ctx.ui.getAllThemes().map((theme) => theme.name) : []
       const themes = names.filter((name) => name.startsWith("prismantis-") || name === "morning-haze").sort()
       ctx.ui.notify(helpText(themes), "info")
