@@ -352,8 +352,17 @@ const styledRun = (theme: FigureTheme, run: FigureRun): string => {
 
 const BG_TOKEN = "toolPendingBg"
 
-const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[], indent = "", cardWidth?: number): string =>
-  rows
+// Click-to-copy button only exists in the patched pi (it understands pi-copy: OSC 8 URLs).
+// Official pi has no copy handler and would try to open the URL, so hide it there.
+const copyButtonRow = (theme: FigureTheme, text: string): string => {
+  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return ""
+  const payload = Buffer.from(text, "utf8").toString("base64url")
+  const label = theme.fg("muted", "⧉ copy")
+  return `  \n${codeSpan(`\x1b]8;;pi-copy:${payload}\x07${label}\x1b]8;;\x07`)}`
+}
+
+const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[], indent = "", cardWidth?: number): string => {
+  const rendered = rows
     .map((row) => {
       const styled = row.map((run) => styledRun(theme, run)).join("")
       if (!theme.bg) return indent + codeSpan(styled)
@@ -366,6 +375,9 @@ const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[],
       return indent + codeSpan(theme.bg!(BG_TOKEN, padded))
     })
     .join("  \n")
+  const art = rows.map((row) => row.map((run) => run.text).join("")).join("\n")
+  return rendered + copyButtonRow(theme, art)
+}
 
 const withWarning = (raw: string, theme: FigureTheme, warning: string, indent = ""): string => {
   const gap = raw.endsWith("\n") ? "" : "\n"

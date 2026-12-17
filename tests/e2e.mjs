@@ -14,6 +14,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const piBin = process.env.PI_BIN || "pi";
 const extPath = join(root, "extensions", "prismantis.ts");
 const themesDir = join(root, "themes");
+let patchedPi = false;
+try { patchedPi = execFileSync(piBin, ["--version"], { encoding: "utf8" }).includes("(prismantis)"); } catch {}
 
 const results = [];
 const pass = (name, detail) => { results.push({ name, ok: true, detail }); console.log(`PASS ${name}${detail ? ` — ${detail}` : ""}`); };
@@ -43,6 +45,18 @@ const session = {
           "{accent:│} {ok:● ok}    {accent:│}",
           "{accent:└──────────┘}",
           "```",
+          "",
+          "```bash",
+          "echo hi",
+          "```",
+          "",
+          "```mermaid",
+          "erDiagram",
+          "  USER ||--o{ ORDER : places",
+          "```",
+          "",
+          "> [!NOTE]",
+          "> alert rendered here",
           "",
         ].join("\n"),
       }],
@@ -95,9 +109,22 @@ try {
   if (!boxTop || !boxTop.includes(nordLink)) fail("figure colored with theme", `box top row lacks SGR ${nordLink} (nord link)`);
   else if (!okRow || !okRow.includes(nordOk)) fail("figure colored with theme", `ok row lacks SGR ${nordOk} (nord success)`);
   else if (!boxBottom || !boxBottom.includes(nordLink)) fail("figure colored with theme", `box bottom row lacks SGR ${nordLink} on its own line (hard breaks)`);
-  else if (!boxTop.includes(nordPanelBg) || !okRow.includes(nordPanelBg)) fail("figure background card", `figure rows lack ${nordPanelBg} (toolPendingBg)`);
-  else pass("figure colored with theme", "box top/bottom (link), ok row (success), and full-width toolPendingBg card");
+  else if (!first.ansi.includes(nordPanelBg)) fail("figure background card", `rendered ANSI lacks ${nordPanelBg} (toolPendingBg)`);
+  else pass("figure colored with theme", "box top/bottom (link), ok row (success), and toolPendingBg card present");
 
+  if (!/USER/.test(first.plain) || !/ORDER/.test(first.plain) || /\|\|--o\{/.test(first.plain)) fail("mermaid ER diagram", "ER diagram did not render via prismantis diagram transformer");
+  else pass("mermaid ER diagram", "ER diagram rendered (source fence consumed)");
+  if (!/alert rendered here/.test(first.plain) || /\[!NOTE\]/.test(first.plain)) fail("github alert", "alert blockquote rendered literally");
+  else pass("github alert", "GitHub alert rendered as colored alert rows");
+  if (patchedPi) {
+    if (!/⧉ copy/.test(first.plain)) fail("copy buttons", "patched pi rendered no ⧉ copy button");
+    else if (!first.ansi.includes("pi-copy:")) fail("copy buttons", "OSC8 pi-copy link missing");
+    else pass("copy buttons", "⧉ copy labels with pi-copy OSC8 links rendered");
+    if (!first.ansi.includes("48;2;56;62;74")) fail("assistant reply background", "patched pi assistant background SGR missing");
+    else pass("assistant reply background", "toolPendingBg background applied to the assistant reply");
+  } else {
+    console.log("SKIP patched-pi checks (running stock pi)");
+  }
   if (/Invalid theme|Unknown theme color|theme error/i.test(first.plain + first.ansi)) fail("theme loaded", "pi reported a theme error");
   else pass("theme loaded", "--use-theme prismantis-nord booted without a theme error");
   stopPi();

@@ -1,0 +1,530 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { width } from "../src/layout.ts"
+import {
+  ALERT_TOKENS,
+  DIAGRAM_PALETTE,
+  DIAGRAM_TOKENS,
+  createAlertMarkdownTransformer,
+  createDiagramMarkdownTransformer,
+  mermaidText,
+  shortenEdgeLabels,
+} from "../src/diagrams.ts"
+
+const SGR = {
+  mdLink: "\x1b[36m",
+  mdCodeBlock: "\x1b[37m",
+  accent: "\x1b[35m",
+  mdHeading: "\x1b[33m",
+  syntaxNumber: "\x1b[34m",
+  syntaxVariable: "\x1b[32m",
+  error: "\x1b[31m",
+  success: "\x1b[32m",
+  muted: "\x1b[90m",
+  mdQuote: "\x1b[35m",
+  borderMuted: "\x1b[90m",
+  warning: "\x1b[33m",
+  text: "\x1b[97m",
+  mdCode: "\x1b[36m",
+}
+
+const fg = (token, text) => `${SGR[token] ?? "\x1b[37m"}${text}\x1b[39m`
+
+const span = (content) => "`" + content + "`"
+
+const makeTheme = () => {
+  const calls = []
+  return {
+    calls,
+    fg(token, text) {
+      calls.push({ type: "fg", token, text })
+      return fg(token, text)
+    },
+    bold(text) {
+      calls.push({ type: "bold", text })
+      return `\x1b[1m${text}\x1b[22m`
+    },
+  }
+}
+
+const plainTheme = () => ({ fg: (_token, text) => text, bold: (text) => text })
+
+const context = (overrides = {}) => ({
+  messageType: "assistant",
+  isStreaming: false,
+  availableWidth: 80,
+  ...overrides,
+})
+
+const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "")
+
+const rowsOf = (out) => {
+  assert.ok(out.endsWith("\n"), "rendered block ends with a newline")
+  const rows = out.slice(0, -1).split("  \n")
+  for (const row of rows) {
+    assert.ok(!row.includes("\n"), "rows are joined only by hard breaks")
+    assert.match(row, /^`+.*`+$/s, `row is a code span: ${JSON.stringify(row)}`)
+  }
+  return rows
+}
+
+const decodeRow = (row) => stripAnsi(row).replace(/^`+|`+$/g, "").replaceAll("\u00a0", "")
+
+const artOf = (out) => rowsOf(out).map(decodeRow).join("\n")
+
+const FIXTURES = [
+  {
+    name: "flowchart",
+    source: "flowchart LR\n  A[User] --> B[Gateway]",
+    expect: ["User", "Gateway", "┌", "─", "►"],
+  },
+  {
+    name: "graph",
+    source: "graph TD\n  A[Start] --> B{Check}",
+    expect: ["Start", "Check", "┌", "─", "▼"],
+  },
+  {
+    name: "stateDiagram-v2",
+    source: "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy: start\n  Busy --> [*]",
+    expect: ["Idle", "Busy", "start", "▼"],
+  },
+  {
+    name: "stateDiagram",
+    source: "stateDiagram\n  A --> B",
+    expect: ["A", "B", "▼"],
+  },
+  {
+    name: "sequenceDiagram",
+    source: "sequenceDiagram\n  participant U as You\n  participant C as Claude\n  U->>C: prompt\n  C-->>U: reply",
+    expect: ["You", "Claude", "prompt", "reply", "►", "◄"],
+  },
+  {
+    name: "classDiagram",
+    source: "classDiagram\n  direction LR\n  A <|-- B\n  C --> D",
+    expect: ["A", "B", "C", "D", "△", "▼"],
+  },
+  {
+    name: "erDiagram",
+    source: "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  CUSTOMER {\n    string name\n  }",
+    expect: ["CUSTOMER", "ORDER", "places", "name", "┌", "│"],
+  },
+  {
+    name: "pie",
+    source: 'pie showData title Time per reply stage\n  "Parse" : 3\n  "Draw" : 9\n  "Paint" : 5',
+    expect: ["Time per reply stage", "Draw", "Paint", "Parse", "53%", "█"],
+  },
+  {
+    name: "gantt",
+    source:
+      "gantt\n    title Release week\n    dateFormat YYYY-MM-DD\n    section Build\n    Parser   :p, 2026-10-05, 2d\n    Renderer :r, after p, 3d\n    section Ship\n    Review   :after r, 2d\n    Release  :milestone, 2026-10-12, 0d",
+    expect: ["Release week", "Build", "Parser", "Renderer", "Review", "Release", "◆", "─"],
+  },
+  {
+    name: "quadrantChart",
+    source:
+      "quadrantChart\n    title Feature priorities\n    x-axis Low effort --> High effort\n    y-axis Low impact --> High impact\n    quadrant-1 Big bets\n    quadrant-2 Do now\n    quadrant-3 Fill-ins\n    quadrant-4 Skip\n    Reorder: [0.2, 0.85]\n    Search: [0.8, 0.9]\n    Dark mode: [0.3, 0.25]\n    Localisation: [0.75, 0.4]",
+    expect: ["Feature priorities", "Big bets", "Do now", "Fill-ins", "Skip", "Reorder", "Search", "1", "▲", "▼", "◄", "►", "┼"],
+  },
+  {
+    name: "mindmap",
+    source:
+      "mindmap\n    root((Release))\n        Code\n            Tests\n            Review\n        Docs\n            Changelog\n        Ship\n            Tag\n            Announce",
+    expect: ["Release", "Code", "Tests", "Review", "Docs", "Changelog", "Ship", "Tag", "Announce", "┌", "─"],
+  },
+  {
+    name: "journey",
+    source:
+      "journey\n    title First order\n    section Find\n        Search: 4: Shopper\n        Compare: 3: Shopper\n    section Buy\n        Checkout: 1: Shopper\n        Delivery: 5: Shopper, Courier",
+    expect: ["First order", "Find", "Buy", "Search", "Compare", "Checkout", "Delivery", "●", "─"],
+  },
+  {
+    name: "kanban",
+    source:
+      "kanban\n    todo[To do]\n        a[Fix login timeout]@{ assigned: 'Amy', priority: 'High' }\n        b[Write release notes]@{ ticket: DOC-7 }\n    doing[In progress]\n        c[Dark mode]@{ assigned: 'Ken' }\n    done[Done]\n        d[Search filters]",
+    expect: ["To do", "In progress", "Done", "Fix login timeout", "Write release notes", "Dark mode", "Search filters", "Amy", "High", "DOC-7", "╭", "╰"],
+  },
+  {
+    name: "gitGraph",
+    source:
+      'gitGraph\n    commit id: "init" tag: "v1.0"\n    branch develop\n    commit id: "login"\n    commit id: "fix" type: HIGHLIGHT\n    checkout main\n    merge develop id: "release" tag: "v1.1"',
+    expect: ["init", "v1.0", "develop", "login", "fix", "release", "v1.1", "●", "■", "─"],
+  },
+  {
+    name: "xychart-beta bar",
+    source:
+      'xychart-beta\n    title "Color options per group"\n    x-axis [text, head, num, code, diag]\n    y-axis "options" 0 --> 8\n    bar [7, 3, 2, 6, 2]',
+    expect: ["Color options per group", "text", "head", "num", "7", "6", "█"],
+  },
+  {
+    name: "xychart-beta line",
+    source:
+      'xychart-beta\n    title "Replies per hour"\n    x-axis [09, 10, 11, 12, 13]\n    y-axis 0 --> 40\n    line "east" [30, 34, 22, 26, 31]\n    line "west" [12, 18, 25, 20, 14]',
+    expect: ["Replies per hour", "east", "west", "09", "13"],
+  },
+]
+
+const MAPPED_TOKENS = new Set([...Object.values(DIAGRAM_TOKENS), "warning"])
+
+for (const { name, source, expect } of FIXTURES) {
+  test(`diagram transformer renders ${name} as ANSI code-span rows`, () => {
+    const theme = makeTheme()
+    const transform = createDiagramMarkdownTransformer(() => theme)
+    const out = transform("```mermaid\n" + source + "\n```\n", context())
+    assert.ok(!out.includes("```mermaid"), `${name} must not remain a raw mermaid fence`)
+    assert.ok(!out.includes("```"), `${name} must not keep backtick fences`)
+    const rows = rowsOf(out)
+    assert.ok(rows.length > 0)
+    assert.ok(/\x1b\[/.test(out), `${name} is ANSI styled`)
+    const art = rows.map(decodeRow).join("\n")
+    for (const text of expect) assert.ok(art.includes(text), `${name} art missing ${JSON.stringify(text)}\n${art}`)
+    const fgCalls = theme.calls.filter((call) => call.type === "fg")
+    assert.ok(fgCalls.length > 0)
+    for (const call of fgCalls) assert.ok(MAPPED_TOKENS.has(call.token), `${name} used an unmapped token ${call.token}`)
+  })
+}
+
+test("ER diagrams draw box art instead of passing the source through", () => {
+  const source =
+    "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER {\n    string name\n    string custNumber\n  }"
+  const out = createDiagramMarkdownTransformer(() => plainTheme())("```mermaid\n" + source + "\n```\n", context())
+  assert.ok(!out.includes("```"), "ER block was not transformed")
+  const art = artOf(out)
+  assert.ok(!art.includes("erDiagram"), "source header is not drawn")
+  assert.ok(!art.includes("||--o{"), "relation syntax is drawn, not kept as source")
+  for (const text of ["CUSTOMER", "ORDER", "LINE-ITEM", "places", "contains", "name", "custNumber", "┌", "└", "│"]) {
+    assert.ok(art.includes(text), `ER art missing ${JSON.stringify(text)}\n${art}`)
+  }
+  assert.notEqual(art, source)
+  assert.ok(art.split("\n").length > 4)
+})
+
+test("unsupported mermaid kinds stay source with a warning code span", () => {
+  const theme = makeTheme()
+  const raw = "```mermaid\ntimeline\n  title T\n```\n"
+  const out = createDiagramMarkdownTransformer(() => theme)(raw, context())
+  const warning = "timeline diagrams draw as source for now"
+  assert.equal(out, raw + span(fg("warning", warning)) + "  \n")
+  assert.ok(theme.calls.some((call) => call.type === "fg" && call.token === "warning" && call.text === warning))
+})
+
+test("a supported kind that fails to parse leaves source with a failure warning", () => {
+  const theme = makeTheme()
+  const raw = '```mermaid\npie\n  "a" : -1\n```\n'
+  const out = createDiagramMarkdownTransformer(() => theme)(raw, context())
+  assert.equal(out, raw + span(fg("warning", "diagram failed to render")) + "  \n")
+  assert.ok(theme.calls.some((call) => call.type === "fg" && call.token === "warning" && call.text === "diagram failed to render"))
+})
+
+test("a diagram too wide for availableWidth stays source with a cols warning", () => {
+  const source = "graph LR\n  A[User] --> B[Gateway]"
+  const raw = "```mermaid\n" + source + "\n```\n"
+  const art = mermaidText(source, 10)
+  assert.ok(art)
+  const artWidth = Math.max(...art.split("\n").map(width))
+  const theme = makeTheme()
+  const out = createDiagramMarkdownTransformer(() => theme)(raw, context({ availableWidth: 10 }))
+  assert.equal(out, raw + span(fg("warning", `diagram is ${artWidth} cols, 8 fit`)) + "  \n")
+  assert.ok(theme.calls.some((call) => call.type === "fg" && call.token === "warning"))
+})
+
+test("shortenEdgeLabels caps quoted and piped edge labels like upstream", () => {
+  assert.equal(
+    shortenEdgeLabels("graph LR\n  A -->|a very long edge label here| B", 12),
+    "graph LR\n  A -->|a very long…| B",
+  )
+  assert.equal(
+    shortenEdgeLabels(
+      'flowchart LR\n  A -. "slow INSERT holds the connection<br/>(no query timeout in code)" .-> B',
+      24,
+    ),
+    'flowchart LR\n  A -. "slow INSERT holds the c…" .-> B',
+  )
+})
+
+test("a too-wide flowchart redraws with shortened edge labels instead of source", () => {
+  const source = "flowchart TD\n  A --> |a very long edge label here| B"
+  const raw = "```mermaid\n" + source + "\n```\n"
+  const original = mermaidText(source, 80)
+  assert.ok(original)
+  const columns = Math.max(...original.split("\n").map(width)) + 1
+  const out = createDiagramMarkdownTransformer(() => plainTheme())(raw, context({ availableWidth: columns }))
+  assert.ok(!out.includes("```mermaid"))
+  assert.ok(out.includes("a very long edge label…"))
+  assert.ok(!out.includes("edge label here"))
+})
+
+test("a left-to-right flowchart too wide for the width redraws top-down", () => {
+  const chain = [
+    "flowchart LR",
+    ...["A", "B", "C", "D", "E"]
+      .map((n, i, a) => (i ? `  ${a[i - 1]} --> ${n}["step ${n} with a long label"]` : ""))
+      .filter(Boolean),
+  ].join("\n")
+  const out = createDiagramMarkdownTransformer(() => plainTheme())("```mermaid\n" + chain + "\n```\n", context({ availableWidth: 50 }))
+  assert.ok(!out.includes("```mermaid"))
+  assert.ok(out.includes("▼"))
+})
+
+test("theme.fg / theme.bold receive every cell: no hardcoded SGR sequences", () => {
+  const calls = []
+  const theme = {
+    fg(token, text) {
+      calls.push({ type: "fg", token, text })
+      return `<${token}>${text}</${token}>`
+    },
+    bold(text) {
+      calls.push({ type: "bold", text })
+      return `**${text}**`
+    },
+  }
+  const source = "graph LR\n  A[User] --> B[Gateway]"
+  const out = createDiagramMarkdownTransformer(() => theme)("```mermaid\n" + source + "\n```\n", context())
+  assert.ok(!out.includes("\x1b"), "the module must not emit its own escape sequences")
+  const fgCalls = calls.filter((call) => call.type === "fg")
+  assert.ok(fgCalls.length >= 3)
+  for (const call of fgCalls) assert.ok(MAPPED_TOKENS.has(call.token), `unmapped token ${call.token}`)
+  assert.ok(fgCalls.some((call) => call.token === "mdLink"))
+  assert.ok(fgCalls.some((call) => call.token === "syntaxNumber"))
+  assert.ok(fgCalls.some((call) => call.token === "accent"))
+  const art = mermaidText(source, 80)
+  assert.ok(art)
+  const expectedRows = art.split("\n")
+  const renderedRows = out
+    .slice(0, -1)
+    .split("  \n")
+    .map((row) => stripAnsi(row).replace(/^`|`$/g, "").replace(/<\/?[A-Za-z]+>/g, ""))
+  assert.deepEqual(renderedRows, expectedRows)
+  assert.equal(fgCalls.map((call) => call.text).join(""), expectedRows.join(""))
+})
+
+test("inline bold marks from mermaid labels wrap the label through theme.bold", () => {
+  const calls = []
+  const theme = {
+    fg(token, text) {
+      calls.push({ type: "fg", token, text })
+      return `${token}(${text})`
+    },
+    bold(text) {
+      calls.push({ type: "bold", text })
+      return `B(${text})`
+    },
+  }
+  const source = 'flowchart LR\n  R["<i>Reply</i>"] --> P["<b>Parse</b>"]'
+  const out = createDiagramMarkdownTransformer(() => theme)("```mermaid\n" + source + "\n```\n", context())
+  assert.ok(!out.includes("<b>") && !out.includes("<i>") && !out.includes("</b>"))
+  assert.ok(out.includes("Reply") && out.includes("Parse"))
+  assert.ok(calls.some((call) => call.type === "bold" && call.text === "Parse"))
+  assert.ok(calls.some((call) => call.type === "fg" && call.token === "syntaxNumber" && call.text === "B(Parse)"))
+  assert.ok(calls.some((call) => call.type === "fg" && call.text === "Reply"))
+})
+
+test("diagram theme mapping and palette match pi tokens", () => {
+  assert.deepEqual(DIAGRAM_TOKENS, {
+    diagram: "mdLink",
+    diagramText: "mdCodeBlock",
+    accent: "accent",
+    heading: "mdHeading",
+    link: "mdLink",
+    number: "syntaxNumber",
+    emphasis: "syntaxVariable",
+    path: "syntaxVariable",
+    codeCommand: "syntaxFunction",
+    codeFlag: "error",
+    codeString: "success",
+    codeComment: "muted",
+    quote: "mdQuote",
+    bullet: "mdListBullet",
+    rule: "borderMuted",
+    tableHeader: "warning",
+    diffAdded: "success",
+    diffRemoved: "error",
+    strong: "text",
+    inlineCode: "mdCode",
+  })
+  assert.deepEqual([...DIAGRAM_PALETTE], ["mdLink", "syntaxNumber", "mdHeading", "syntaxVariable", "error", "accent"])
+})
+
+test("transformer leaves non-mermaid markdown byte-identical", () => {
+  const samples = [
+    "plain paragraph with the word mermaid in prose\n",
+    "```js\nconst mermaid = 1\n```\n",
+    "```mermaid-extra\nflowchart TD\n  A --> B\n```\n",
+    "```xychart-beta\nxychart-beta\n  x-axis [a, b]\n  bar [1, 2]\n```\n",
+    "Inline `mermaid` code and ` ```mermaid ` lookalikes stay text\n",
+    "~~~js\n```mermaid\nflowchart TD\n  A --> B\n```\n~~~\n",
+    "    ```mermaid\n    flowchart TD\n    ```\n",
+    "```figure\n{ok:done}\n```\n",
+    "> a quote\n> > [!NOTE]\n",
+  ]
+  for (const markdown of samples) {
+    const theme = makeTheme()
+    const out = createDiagramMarkdownTransformer(() => theme)(markdown, context())
+    assert.equal(out, markdown)
+    assert.deepEqual(theme.calls, [])
+  }
+})
+
+test("transformer leaves an unclosed mermaid fence unchanged", () => {
+  const markdown = "Intro\n\n```mermaid\nflowchart TD\n  A --> B\n"
+  const theme = makeTheme()
+  assert.equal(createDiagramMarkdownTransformer(() => theme)(markdown, context()), markdown)
+  assert.deepEqual(theme.calls, [])
+})
+
+test("transformer skips streaming, other message types and an unset theme", () => {
+  const markdown = "```mermaid\ngraph LR\n  A --> B\n```\n"
+  for (const ctx of [
+    context({ isStreaming: true }),
+    context({ messageType: "assistant-thinking" }),
+    context({ messageType: "custom" }),
+    context({ messageType: "tool" }),
+  ]) {
+    const theme = makeTheme()
+    assert.equal(createDiagramMarkdownTransformer(() => theme)(markdown, ctx), markdown)
+    assert.deepEqual(theme.calls, [])
+  }
+  assert.equal(createDiagramMarkdownTransformer(() => undefined)(markdown, context()), markdown)
+  for (const messageType of ["user", "assistant", "summary"]) {
+    const theme = makeTheme()
+    assert.notEqual(createDiagramMarkdownTransformer(() => theme)(markdown, context({ messageType })), markdown)
+  }
+})
+
+test("transformer transforms each top-level mermaid block and keeps surrounding markdown", () => {
+  const before = "Intro\n\n"
+  const first = "```mermaid\ngraph LR\n  A[User] --> B[Gateway]\n```\n"
+  const middle = "\n```js\nconst x = 1\n```\n\n"
+  const second = "```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n"
+  const after = "\nDone\n"
+  const markdown = before + first + middle + second + after
+  const out = createDiagramMarkdownTransformer(() => plainTheme())(markdown, context({ availableWidth: 100 }))
+  assert.ok(out.startsWith(before))
+  assert.ok(out.includes(middle))
+  assert.ok(out.endsWith(after))
+  assert.ok(!out.includes("```mermaid"))
+  assert.ok(out.includes("Gateway"))
+  assert.ok(out.includes("hi"))
+  assert.equal(out.match(/```mermaid/g), null)
+})
+
+test("transformer keeps an empty art row as a non-breaking-space code span", () => {
+  const source =
+    'xychart-beta\n    title "Color options per group"\n    x-axis [text, head, num]\n    y-axis "options" 0 --> 8\n    bar [7, 3, 2]'
+  const out = createDiagramMarkdownTransformer(() => plainTheme())("```mermaid\n" + source + "\n```\n", context())
+  assert.ok(out.includes("`\u00a0`"), "blank art row uses nbsp")
+  const rows = rowsOf(out)
+  assert.ok(rows.some((row) => row === "`\u00a0`"))
+})
+
+test("transformer preserves a 2-space fence indentation on every row", () => {
+  const markdown = "  ```mermaid\n  graph LR\n    A[User] --> B[Gateway]\n  ```\n"
+  const out = createDiagramMarkdownTransformer(() => plainTheme())(markdown, context())
+  assert.ok(!out.includes("```mermaid"))
+  const rows = out.slice(0, -1).split("  \n")
+  assert.ok(rows.length > 0)
+  for (const row of rows) assert.ok(row.startsWith("  `"), JSON.stringify(row))
+})
+
+test("transformer accepts ```mermaid with an info string and ~~~mermaid fences", () => {
+  const backtick =
+    "```mermaid title=ignored\ngraph LR\n  A[User] --> B[Gateway]\n```\n"
+  const tilde = "~~~mermaid\ngraph LR\n  A[User] --> B[Gateway]\n~~~\n"
+  for (const markdown of [backtick, tilde]) {
+    const out = createDiagramMarkdownTransformer(() => plainTheme())(markdown, context())
+    assert.ok(!out.includes("```mermaid") && !out.includes("~~~mermaid"))
+    assert.ok(out.includes("Gateway"))
+  }
+})
+
+test("mermaid entities decode and wide labels keep boxes closed like upstream", () => {
+  const source =
+    'flowchart TD\n  A["say #quot;hi#quot; #91;x#93; #35;1 #bogus;"] -->|a #amp; b| B[שלום #quot;עולם#quot;]\n  style A fill:#123;'
+  const art = mermaidText(source, 100) ?? ""
+  assert.ok(art.includes('say "hi" [x] #1 #bogus;'))
+  assert.ok(art.includes("a & b"))
+  assert.ok(art.includes('שלום "עולם"'))
+  assert.ok(!art.includes("#quot;"))
+  assert.ok(mermaidText('pie title Say #quot;hi#quot;\n  "A #amp; B" : 3\n  "C" : 2', 100)?.includes('Say "hi"'))
+
+  const column = (line, marks, nth) => {
+    const chars = [...line]
+    const at = chars.flatMap((ch, i) => (marks.test(ch) ? [i] : []))[nth]
+    return at === undefined ? -1 : width(chars.slice(0, at).join(""))
+  }
+  for (const wide of [
+    "graph LR\n  A[日本語テスト] --> B[終了]",
+    "flowchart TD\n  A[한글 라벨 상자] --> B{ko 섞인 판단}",
+    "sequenceDiagram\n  사용자->>서버: 요청",
+  ]) {
+    const drawn = mermaidText(wide, 100) ?? ""
+    assert.ok(drawn, "wide label diagram draws")
+    assert.ok(!drawn.includes("\uFDD0"), "wide-pad sentinel is stripped")
+    const lines = drawn.split("\n")
+    const top = lines.findIndex((line) => line.includes("┐"))
+    assert.ok(top >= 0)
+    assert.equal(column(lines[top + 1], /[│├┤]/, 1), column(lines[top], /┐/, 0))
+  }
+})
+
+test("memoized art survives repeated renders and a bounded cache sweep", () => {
+  const first = mermaidText("graph LR\n  A[User] --> B[Gateway]", 80)
+  assert.ok(first)
+  assert.equal(mermaidText("graph LR\n  A[User] --> B[Gateway]", 80), first)
+  for (let i = 0; i < 210; i++) {
+    const art = mermaidText(`graph LR\n  A${i}[n${i}] --> B${i}[m${i}]`, 80)
+    assert.ok(art && art.includes(`n${i}`), `diagram ${i} rendered`)
+  }
+  assert.equal(mermaidText("graph LR\n  A[User] --> B[Gateway]", 80), first)
+  const theme = makeTheme()
+  const transform = createDiagramMarkdownTransformer(() => theme)
+  const markdown = "```mermaid\ngraph LR\n  A[User] --> B[Gateway]\n```\n"
+  assert.equal(transform(markdown, context()), transform(markdown, context()))
+})
+
+test("GitHub alerts draw as colored code-span rows with a bar and label", () => {
+  assert.deepEqual(ALERT_TOKENS, {
+    note: "mdLink",
+    tip: "success",
+    important: "accent",
+    warning: "warning",
+    caution: "error",
+  })
+  const theme = makeTheme()
+  const markdown = "Before\n\n> [!WARNING]\n> disk is almost full\n> fix it\n\nAfter\n"
+  const out = createAlertMarkdownTransformer(() => theme)(markdown, context())
+  const bar = fg("warning", "▌")
+  const expectedRows =
+    [
+      span(bar + " " + fg("warning", "\x1b[1mWARNING\x1b[22m")),
+      span(bar + " " + fg("mdQuote", "disk is almost full")),
+      span(bar + " " + fg("mdQuote", "fix it")),
+    ].join("  \n") + "\n"
+  assert.equal(out, "Before\n\n" + expectedRows + "\nAfter\n")
+  assert.ok(!out.includes("> [!WARNING]"))
+  assert.ok(theme.calls.some((call) => call.type === "fg" && call.token === "warning" && call.text === "▌"))
+  assert.ok(theme.calls.some((call) => call.type === "bold" && call.text === "WARNING"))
+  assert.ok(theme.calls.some((call) => call.type === "fg" && call.token === "mdQuote" && call.text === "fix it"))
+})
+
+test("alerts keep custom titles, skip nested quotes and leave non-alert markdown alone", () => {
+  const theme = makeTheme()
+  const transform = createAlertMarkdownTransformer(() => theme)
+  const titled = transform("> [!TIP] Save\n> use spaces\n", context())
+  assert.ok(titled.includes(fg("success", "▌")))
+  assert.ok(titled.includes(fg("success", "\x1b[1mTIP Save\x1b[22m")))
+  assert.ok(titled.includes(fg("mdQuote", "use spaces")))
+  for (const markdown of [
+    "> plain quote\n",
+    "> > [!NOTE]\n> > nested\n",
+    "~~~md\n> [!NOTE]\n~~~\n",
+    "    > [!NOTE]\n",
+  ]) {
+    const local = makeTheme()
+    assert.equal(createAlertMarkdownTransformer(() => local)(markdown, context()), markdown)
+    assert.deepEqual(local.calls, [])
+  }
+  assert.equal(createAlertMarkdownTransformer(() => undefined)("> [!NOTE]\n> x\n", context()), "> [!NOTE]\n> x\n")
+  const raw = "> [!NOTE]\n> x\n"
+  assert.equal(transform(raw, context({ isStreaming: true })), raw)
+  assert.equal(transform(raw, context({ messageType: "assistant-thinking" })), raw)
+})

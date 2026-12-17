@@ -27,8 +27,10 @@ const createPi = () => {
   }
   const pi = {
     registerMarkdownTransformer(transformer, options) {
-      state.transformer = transformer
+      state.transformers ??= []
+      state.transformers.push(transformer)
       state.transformerOptions = options
+      state.transformer = (markdown, context) => state.transformers.reduce((md, run) => run(md, context), markdown)
     },
     on(event, handler) {
       state.handlers.set(event, handler)

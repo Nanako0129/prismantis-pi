@@ -52,3 +52,61 @@ pi's extension API renders assistant replies with its own built-in Markdown comp
 - `/prismantis` help command
 
 Not carried over (pi API boundary): copy buttons, code-block cards, table frame styles, prompt/reply bubbles, turn footer, RTL layout. Mermaid diagrams, LaTeX, syntax highlighting, diffs and tool rows are already drawn by pi itself with the active prismantis theme.
+
+
+## Patched pi (core patches) and automatic releases
+
+`patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
+
+- assistant replies (text + thinking) are drawn on a full-width `toolPendingBg` background card
+- markdown links always emit OSC8 links, and code blocks / tables get a `⧉ copy` button
+- `pi-copy:` OSC8 links are handled by pi itself (clicking copies to clipboard)
+- extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
+- GitHub alert blockquotes (`> [!NOTE]` etc.) are rendered by prismantis-pi
+- `pi --version` reports `<version> (prismantis)`
+
+### Build locally
+
+```bash
+bash scripts/build-pi-release.sh --version 1.10.0 --out work/dist
+# => work/dist/prismantis-pi-coding-agent-1.10.0.tgz
+```
+
+### Automatic releases (GitHub Actions)
+
+- `.github/workflows/watch-pi-release.yml` — every 15 min / on push: checks the newest
+  `@earendil-works/pi-coding-agent` npm dist-tag version, checks whether a patched release exists and is
+  current, preflights `patches/pi.patch` against that upstream tag, then dispatches `patch-pi.yml`.
+- `.github/workflows/patch-pi.yml` — builds the patched npm tarball on ubuntu, runs unit tests and
+  tmux E2E against the packed tarball, generates `checksums.txt`/`metadata.txt`, attests build
+  provenance, and publishes a GitHub release (`v<upstream>` or `v<upstream>-N` rebuild suffix).
+
+### Local auto-update (npm-release delivery)
+
+```bash
+bash install-prismantis-pi.sh
+```
+
+This installs `~/.pi/agent/prismantis-pi-update/update.sh` and `config`, runs an initial update
+(which downloads the latest GitHub release tarball, verifies checksum + optional `gh attestation
+verify`, smoke-installs in a scratch prefix, then `npm install -g`s the patched package), and on
+macOS loads the hourly launchd agent `com.prismantis-pi.auto-update`. The `prismantis-pi` extension
+also calls `update.sh --hook` from `session_start` (throttled hourly, detached) as the pi analogue of
+calico-claude's SessionStart hook. The updater self-heals an official npm overwrite (missing
+`(prismantis)` marker) on its next run.
+
+### Watchers / auto-repair
+
+- `tools/watch-pi-release.sh` — launchd hourly poke that dispatches the watch workflow when GitHub's
+  scheduler has drifted (this machine only).
+- `tools/watch-repair.sh` — background event watcher (upstream npm version change or failed
+  patch/watch workflow runs); exits on an event so a Monitor/loop session can repair `patches/pi.patch`
+  and re-dispatch the release. Run it from a pi session with long-running work; it prints one event
+  line and exits.
+
+### Test
+
+```bash
+node --test tests/*.test.mjs
+PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 9 checks vs stock 7
+```

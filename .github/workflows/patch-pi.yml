@@ -1,0 +1,141 @@
+name: Patch pi Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream @earendil-works/pi-coding-agent version (for example 1.10.0)"
+        required: true
+        type: string
+      force:
+        description: "Force rebuild even if v<version> release exists (tag becomes v<version>-2, -3, ...)"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "Optional Markdown release notes"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: patch-pi-release
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Determine release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          set -euo pipefail
+          BASE_TAG="v${VERSION}"
+          TITLE="prismantis-pi patched pi ${VERSION}"
+          if gh release view "$BASE_TAG" >/dev/null 2>&1; then
+            if [ "$FORCE" = "true" ]; then
+              SUFFIX=2
+              TAG="${BASE_TAG}-${SUFFIX}"
+              while gh release view "$TAG" >/dev/null 2>&1; do SUFFIX=$((SUFFIX + 1)); TAG="${BASE_TAG}-${SUFFIX}"; done
+              TITLE="${TITLE} (${TAG})"
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+              echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+            else
+              echo "Release ${BASE_TAG} already exists, skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+              echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Unit tests (package)
+        if: steps.tag.outputs.skip != 'true'
+        run: node --test tests/*.test.mjs
+
+      - name: Build patched pi npm tarball
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: bash scripts/build-pi-release.sh --version "$VERSION" --out work/dist
+
+      - name: Install tmux and run E2E against the patched tarball
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y tmux >/dev/null
+          npm install -g --prefix "$PWD/work/prefix" --no-audit --no-fund "work/dist/prismantis-pi-coding-agent-${VERSION}.tgz" >/dev/null
+          PI_BIN="$PWD/work/prefix/bin/pi" node tests/e2e.mjs
+
+      - name: Generate checksums and metadata
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          cd work/dist
+          ASSET="prismantis-pi-coding-agent-${VERSION}.tgz"
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$ASSET" > checksums.txt; else shasum -a 256 "$ASSET" > checksums.txt; fi
+          {
+            echo "upstream_version=${VERSION}"
+            echo "source_commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "source_ref=${GITHUB_REF_NAME}"
+          } > metadata.txt
+
+      - name: Attest build provenance
+        if: steps.tag.outputs.skip != 'true'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: work/dist/prismantis-pi-coding-agent-${{ github.event.inputs.version }}.tgz
+
+      - name: Create release
+        if: steps.tag.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          TITLE: ${{ steps.tag.outputs.title }}
+          RELEASE_NOTES_INPUT: ${{ github.event.inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          NOTES="work/dist/release-notes.md"
+          if [ -n "$RELEASE_NOTES_INPUT" ]; then printf '%s\n' "$RELEASE_NOTES_INPUT" > "$NOTES"; else printf 'Patched pi npm package for upstream @earendil-works/pi-coding-agent %s.\n' "$VERSION" > "$NOTES"; fi
+          printf '\n---\n\n- Upstream version: %s\n- Patched release: %s\n- Built from commits: %s\n' "$VERSION" "${TAG}" "${GITHUB_SHA}" >> "$NOTES"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES" \
+            work/dist/metadata.txt work/dist/checksums.txt "work/dist/prismantis-pi-coding-agent-${VERSION}.tgz"
+
+      - name: Notify Discord on failure
+        if: failure() && env.WEBHOOK != ''
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n --arg title "❌ Patch pi Release #${{ github.run_number }} — failure" --arg url "$RUN_URL" --arg desc "prismantis-pi · \`${GITHUB_REF_NAME}\` · \`${GITHUB_SHA:0:7}\`" '{embeds:[{title:$title,url:$url,description:$desc,color:15158332}]}' | curl -sfS -H 'Content-Type: application/json' -d @- "$WEBHOOK"

@@ -1,0 +1,157 @@
+diff --git a/packages/coding-agent/src/cli/setup.ts b/packages/coding-agent/src/cli/setup.ts
+index 8ddf34a..e4b9041 100644
+--- a/packages/coding-agent/src/cli/setup.ts
++++ b/packages/coding-agent/src/cli/setup.ts
+@@ -4,6 +4,7 @@ import { configureHttpDispatcher } from "../core/http-dispatcher.ts";
+ export function setupCli(): void {
+ 	process.title = APP_NAME;
+ 	process.env.PI_CODING_AGENT = "true";
++	process.env.PRISMANTIS_PI_PATCHED = "1";
+ 	process.env.AI_AGENT = "pi";
+ 	process.emitWarning = (() => {}) as typeof process.emitWarning;
+ 
+diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
+index dbd72f5..2318b8b 100644
+--- a/packages/coding-agent/src/main.ts
++++ b/packages/coding-agent/src/main.ts
+@@ -688,7 +688,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
+ 	time("parseArgs");
+ 
+ 	if (parsed.version) {
+-		console.log(VERSION);
++		console.log(`${VERSION} (prismantis)`);
+ 		process.exit(0);
+ 	}
+ 
+diff --git a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
+index 5e3f660..19cb5f0 100644
+--- a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
++++ b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
+@@ -161,15 +161,22 @@ export class AssistantMessageComponent extends Container {
+ 						"text",
+ 						text,
+ 						() =>
+-							new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
+-								transform: createMarkdownTransform(
+-									"assistant",
+-									() => this.isStreaming,
+-									this.markdownTransformers,
+-									this.messageId,
+-									this.timestamp,
+-								),
+-							}),
++							new Markdown(
++								text,
++								this.outputPad,
++								1,
++								this.markdownTheme,
++								{ bgColor: (text: string) => theme.bg("toolPendingBg", text) },
++								{
++									transform: createMarkdownTransform(
++										"assistant",
++										() => this.isStreaming,
++										this.markdownTransformers,
++										this.messageId,
++										this.timestamp,
++									),
++								},
++							),
+ 					),
+ 				);
+ 			} else if (content.type === "thinking") {
+@@ -206,11 +213,12 @@ export class AssistantMessageComponent extends Container {
+ 								new Markdown(
+ 									thinking,
+ 									this.outputPad,
+-									0,
++									1,
+ 									this.markdownTheme,
+ 									{
+ 										color: (text: string) => theme.fg("thinkingText", text),
+ 										italic: true,
++										bgColor: (text: string) => theme.bg("toolPendingBg", text),
+ 									},
+ 									{
+ 										transform: createMarkdownTransform(
+diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+index e41f847..5b759af 100644
+--- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
++++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
+@@ -2475,7 +2475,7 @@ export class InteractiveMode {
+ 	}
+ 
+ 	private getMarkdownTransformers(): MarkdownTransformer[] {
+-		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
++		return [...this.session.extensionRunner.getMarkdownTransformers(), this.mermaidMarkdownTransformer];
+ 	}
+ 
+ 	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
+diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
+index 6487c1c..37b410c 100644
+--- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
++++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
+@@ -32,7 +32,18 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
+ 				return theme.bg("selectedBg", theme.fg("text", label));
+ 			},
+-			openUrl: openBrowser,
++			openUrl: (url) => {
++				if (url.startsWith("pi-copy:")) {
++					try {
++						const text = Buffer.from(url.slice("pi-copy:".length), "base64url").toString("utf8");
++						void copyToClipboard(text).catch(() => {});
++					} catch {
++						// Malformed copy payload: ignore.
++					}
++					return;
++				}
++				openBrowser(url);
++			},
+ 			onRightClickPaste: options.onRightClickPaste,
+ 			copyOnSelect: options.fullscreenCopyOnSelect,
+ 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
+diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
+index 62d9a3c..6d30f58 100644
+--- a/packages/tui/src/components/markdown.ts
++++ b/packages/tui/src/components/markdown.ts
+@@ -7,6 +7,14 @@ import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth,
+ 
+ const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
+ 
++function copyUrl(text: string): string {
++	return "pi-copy:" + Buffer.from(text, "utf8").toString("base64url");
++}
++
++function copyButton(theme: MarkdownTheme, text: string, label = "⧉ copy"): string {
++	return hyperlink(theme.codeBlockBorder(label), copyUrl(text));
++}
++
+ class MarkdownTokenizer extends Tokenizer {
+ 	override url(src: string): Tokens.Link | undefined {
+ 		const token = super.url(src);
+@@ -747,7 +755,7 @@ export class Markdown implements Component {
+ 						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
+ 					}
+ 				}
+-				lines.push(this.theme.codeBlockBorder("```"));
++				lines.push(this.theme.codeBlockBorder("```") + "  " + copyButton(this.theme, token.text));
+ 				if (nextTokenType && nextTokenType !== "space") {
+ 					lines.push(""); // Add spacing after code blocks (unless space token follows)
+ 				}
+@@ -930,7 +938,7 @@ export class Markdown implements Component {
+ 				case "link": {
+ 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
+ 					const styledLink = this.theme.link(this.theme.underline(linkText));
+-					if (getCapabilities().hyperlinks) {
++					if (token.href) {
+ 						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
+ 						// so we always show only the link text regardless of whether it matches href.
+ 						result += hyperlink(styledLink, token.href) + stylePrefix;
+@@ -1249,6 +1257,7 @@ export class Markdown implements Component {
+ 		// Render bottom border
+ 		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
+ 		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
++		lines.push(copyButton(this.theme, token.raw));
+ 
+ 		if (nextTokenType && nextTokenType !== "space") {
+ 			lines.push(""); // Add spacing after table

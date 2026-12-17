@@ -1,0 +1,156 @@
+name: Watch pi Release
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  PATCH_WORKFLOW_FILE: patch-pi.yml
+  UPSTREAM_PACKAGE: "@earendil-works/pi-coding-agent"
+
+concurrency:
+  group: watch-pi-release
+  cancel-in-progress: false
+
+jobs:
+  dispatch-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip if patch workflow is already running
+        id: active
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ACTIVE_RUNS="$(gh run list --branch "$DEFAULT_BRANCH" --workflow "$PATCH_WORKFLOW_FILE" --limit 20 --json status --jq '[.[] | select(.status != "completed")] | length')"
+          if [ "$ACTIVE_RUNS" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the patcher
+        if: steps.active.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        if: steps.active.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Get newest published pi version from npm
+        if: steps.active.outputs.skip != 'true'
+        id: latest
+        run: |
+          set -euo pipefail
+          RESOLVED="$(npm view "$UPSTREAM_PACKAGE" dist-tags --json --silent | node scripts/newest-dist-tag-version.mjs)"
+          TAG="${RESOLVED%% *}"
+          VERSION="${RESOLVED##* }"
+          [ -n "$VERSION" ] || { echo "npm did not return a pi version" >&2; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Newest pi version: $VERSION (from dist-tag $TAG)"
+
+      - name: Check whether patched release already exists
+        if: steps.active.outputs.skip != 'true'
+        id: releases
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! TAGS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name' 2>/dev/null)"; then
+            echo "could not list releases" >&2
+            exit 1
+          fi
+          if printf '%s\n' "$TAGS" | grep -qE "^v${VERSION}(-[0-9]+)?$"; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check whether released build is stale
+        if: steps.active.outputs.skip != 'true'
+        id: stale
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          NON_BUILD_PATHS='^(docs/|examples/|tests/|tools/|README\.md|.*\.md$|\.github/|install-prismantis-pi\.sh$|patches/pi\.patch$?)'
+          BUILD_PATHS='^(patches/|scripts/build-pi-release\.sh$|\.github/workflows/patch-pi\.yml$)'
+          STALE=0
+          TAGS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          TAG="$(printf '%s\n' "$TAGS" | grep -E "^v${VERSION}(-[0-9]+)?$" | sort -t- -k2 -n | tail -n 1 || true)"
+          if [ -z "$TAG" ]; then
+            echo "no release to compare"
+          else
+            BUILT_FROM="$(gh release download "$TAG" --pattern metadata.txt --output - 2>/dev/null | sed -n 's/^source_commit=//p' | head -1 || true)"
+            if [ -z "$BUILT_FROM" ]; then
+              echo "$TAG records no source_commit; treating as current"
+            elif ! git cat-file -e "${BUILT_FROM}^{commit}" 2>/dev/null; then
+              echo "$TAG built from $BUILT_FROM, not in this history; treating as current"
+            else
+              CHANGED="$({ git diff --name-only "$BUILT_FROM" HEAD -- 'patches' 'scripts/build-pi-release.sh' '.github/workflows/patch-pi.yml' | grep -E "$BUILD_PATHS" || true; } | sort -u)"
+              if [ -n "$CHANGED" ]; then
+                echo "$TAG built from ${BUILT_FROM:0:7}; build inputs changed:"
+                echo "$CHANGED" | sed 's/^/    /'
+                STALE=1
+              fi
+            fi
+          fi
+          echo "stale=$STALE" >> "$GITHUB_OUTPUT"
+          # keep NON_BUILD_PATHS documented for future non-build edits
+          : "$NON_BUILD_PATHS"
+
+      - name: Preflight patch against the new version
+        id: preflight
+        if: steps.active.outputs.skip != 'true' && (steps.releases.outputs.found == 'false' || steps.stale.outputs.stale == '1')
+        continue-on-error: true
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: bash scripts/build-pi-release.sh --version "$VERSION" --preflight
+
+      - name: Report drift and stop
+        if: steps.preflight.outcome == 'failure'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          echo "The patcher does not cleanly apply to pi $VERSION, so no release was dispatched." >&2
+          exit 1
+
+      - name: Dispatch patch workflow
+        if: steps.active.outputs.skip != 'true' && (steps.releases.outputs.found == 'false' || steps.stale.outputs.stale == '1') && steps.preflight.outcome == 'success'
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          STALE: ${{ steps.stale.outputs.stale }}
+        run: |
+          set -euo pipefail
+          FORCE_ARGS=()
+          if [ "$STALE" = "1" ]; then FORCE_ARGS=(-f force=true); fi
+          gh workflow run "$PATCH_WORKFLOW_FILE" -f version="${{ steps.latest.outputs.version }}" "${FORCE_ARGS[@]}"
+          echo "Dispatched $PATCH_WORKFLOW_FILE for pi ${{ steps.latest.outputs.version }} force=${STALE}"
+
+      - name: No action needed
+        if: steps.active.outputs.skip == 'true' || (steps.releases.outputs.found != 'false' && steps.stale.outputs.stale != '1')
+        run: |
+          if [ "${{ steps.active.outputs.skip }}" = "true" ]; then
+            echo "No action needed while patch workflow is already running."
+          else
+            echo "Patched release exists for ${{ steps.latest.outputs.version }} and is current."
+          fi
