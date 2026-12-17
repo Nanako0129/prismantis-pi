@@ -38,6 +38,34 @@ Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside t
 
 ![Orca split view with terminal and image viewer](docs/images/06-orca-open-viewer.png)
 
+### Framed message style (`card` vs `framed`)
+
+Switch **Message style** in `/settings` (persisted as `"messageStyle": "framed"` in `~/.pi/agent/settings.json`) to drop background fills on user prompts, assistant replies, and `figure` blocks, drawing rounded frames with dual-tone theme borders instead (`borderAccent` for user prompts, `border` for assistant replies; `thinking` stays unframed without background).
+
+![Framed message style with borderAccent user frame and border assistant frame](docs/images/07-framed-style.png)
+
+## Installed pi extensions & packages
+
+My daily pi setup combines `prismantis-pi` with these packages (all settings live in `~/.pi/agent/settings.json`):
+
+| Package | What it adds | Link |
+| --- | --- | --- |
+| **coralline** | Powerlevel10k-inspired statusline and native pi footer (also the palette source for `morning-haze`) | [Nanako0129/coralline](https://github.com/Nanako0129/coralline) |
+| **prismantis-pi** | Colored `figure` blocks, 17 presets + `morning-haze`, Mermaid/GitHub alerts, and patched pi cards/frames/buttons | [Nanako0129/prismantis-pi](https://github.com/Nanako0129/prismantis-pi) |
+| **pilotfish-pi** | Multi-model orchestration policy and 7 leaf roles (`scout`, `executor`, `verifier`, …) registered into `pi-subagents` | [Nanako0129/pilotfish (`plugin-pi`)](https://github.com/Nanako0129/pilotfish/tree/main/plugin-pi) |
+| **pi-subagents** | Single-agent delegation, parallel lanes, and scripted multi-agent workflows | [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents) |
+| **pi-web-access** | Web search, URL fetching, GitHub repo inspection, PDF extraction, and video analysis | [nicobailon/pi-web-access](https://github.com/nicobailon/pi-web-access) |
+| **@juicesharp/rpiv-ask-user-question** | Structured multi-choice questionnaire UI when requirements need user decisions | [juicesharp/rpiv-mono (`rpiv-ask-user-question`)](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-ask-user-question) |
+| **@juicesharp/rpiv-todo** | Persistent task tracker overlay surviving `/reload` and compaction | [juicesharp/rpiv-mono (`rpiv-todo`)](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-todo) |
+| **@narumitw/pi-plan-mode** | Codex-style read-only `/plan` collaboration mode | [narumiruna/pi-extensions (`pi-plan-mode`)](https://github.com/narumiruna/pi-extensions/tree/main/packages/pi-plan-mode) |
+| **pi-btw** | Parallel side-conversation overlay (`/btw`) without interrupting the active turn | [dbachelder/pi-btw](https://github.com/dbachelder/pi-btw) |
+
+One-line install for all packages above:
+
+```bash
+pi install git:github.com/Nanako0129/coralline && pi install git:github.com/Nanako0129/prismantis-pi && pi install npm:pi-subagents && pi install npm:pi-web-access && pi install npm:@juicesharp/rpiv-ask-user-question && pi install npm:@juicesharp/rpiv-todo && pi install npm:@narumitw/pi-plan-mode && pi install npm:pi-btw && ([ -d "${HOME}/.pi/agent/pilotfish" ] || git clone --depth 1 https://github.com/Nanako0129/pilotfish.git "${HOME}/.pi/agent/pilotfish") && pi install "${HOME}/.pi/agent/pilotfish/plugin-pi"
+```
+
 ## Install
 
 ```bash
@@ -94,7 +122,7 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 
 `patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
 
-- assistant replies (text + thinking) are drawn on a full-width `toolPendingBg` background card
+- assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on `figure` blocks)
 - markdown links always emit OSC8 links; code blocks get `⧉ copy`, tables get `⧉ md ⧉ art ⧉ html`, diagrams/figures get `⧉ source ⧉ art`
 - `pi-copy:` OSC8 links are handled by pi itself (clicking copies to clipboard)
 - `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree as soon as the art renders and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
@@ -145,7 +173,7 @@ calico-claude's SessionStart hook. The updater self-heals an official npm overwr
 
 ```bash
 node --test tests/*.test.mjs
-PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 9 checks vs stock 7
+PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 10 checks vs stock 7
 ```
 
 ## Acknowledgements

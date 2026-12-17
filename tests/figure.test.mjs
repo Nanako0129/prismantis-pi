@@ -18,9 +18,10 @@ import {
   reframe,
 } from "../src/figure.ts"
 
-// Running tests inside a patched pi process inherits PRISMANTIS_PI_PATCHED=1;
-// keep default expectations free of the patched-pi copy button row.
+// Running tests inside a patched pi process inherits PRISMANTIS_PI_PATCHED=1 and
+// PRISMANTIS_PI_MESSAGE_STYLE; keep default expectations deterministic.
 delete process.env.PRISMANTIS_PI_PATCHED
+delete process.env.PRISMANTIS_PI_MESSAGE_STYLE
 
 const SGR = {
   mdLink: "\x1b[36m",
@@ -368,4 +369,32 @@ test("transformer transforms each top-level figure block and keeps surrounding m
   assert.ok(out.includes(span(fg("success", "one"))))
   assert.ok(out.includes(span(fg("mdLink", "two"))))
   assert.equal(out.match(/```figure/g), null)
+})
+
+test("transformer omits card background when PRISMANTIS_PI_MESSAGE_STYLE is framed", () => {
+  const prev = process.env.PRISMANTIS_PI_MESSAGE_STYLE
+  process.env.PRISMANTIS_PI_MESSAGE_STYLE = "framed"
+  try {
+    const calls = []
+    const theme = {
+      fg(token, text) {
+        calls.push({ type: "fg", token, text })
+        return text
+      },
+      bold(text) {
+        calls.push({ type: "bold", text })
+        return text
+      },
+      bg(token, text) {
+        calls.push({ type: "bg", token, text })
+        return text
+      },
+    }
+    const out = createFigureMarkdownTransformer(() => theme)("```figure\n{accent:┌──┐}\n```\n", context({ availableWidth: 20 }))
+    assert.equal(calls.filter((call) => call.type === "bg").length, 0)
+    assert.ok(out.startsWith("`┌──┐`"))
+  } finally {
+    if (prev === undefined) delete process.env.PRISMANTIS_PI_MESSAGE_STYLE
+    else process.env.PRISMANTIS_PI_MESSAGE_STYLE = prev
+  }
 })

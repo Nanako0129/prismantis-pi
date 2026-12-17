@@ -351,6 +351,8 @@ const styledRun = (theme: FigureTheme, run: FigureRun): string => {
 }
 
 const BG_TOKEN = "toolPendingBg"
+const useCardBg = (theme: FigureTheme): boolean =>
+  typeof theme.bg === "function" && process.env.PRISMANTIS_PI_MESSAGE_STYLE !== "framed"
 
 // Click-to-copy buttons only exist in patched pi (it understands pi-copy: OSC 8 URLs).
 const copyLink = (theme: FigureTheme, label: string, text?: string, url?: string): string => {
@@ -382,11 +384,12 @@ const renderRows = (
   source = "",
 ): string => {
   const styledRows = rows.map((row) => row.map((run) => styledRun(theme, run)).join(""))
+  const hasCardBg = typeof cardWidth === "number" && useCardBg(theme)
   const rendered = rows.map((row, index) => {
     const styled = styledRows[index]!
-    if (!theme.bg) return indent + codeSpan(styled)
+    if (!hasCardBg) return indent + codeSpan(styled)
     const text = row.map((run) => run.text).join("")
-    const room = typeof cardWidth === "number" && Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
+    const room = Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
     const rowWidth = width(text)
     const left = rowWidth > 0 && room > rowWidth ? 1 : 0
     const right = Math.max(0, room - left - rowWidth)
@@ -462,7 +465,7 @@ export const createFigureMarkdownTransformer =
       ) {
         out.push(withWarning(raw, theme, `figure is ${decision.widest} cols, ${context.availableWidth} fit`, indent))
       } else {
-        const cardWidth = theme.bg && typeof context.availableWidth === "number" && Number.isFinite(context.availableWidth)
+        const cardWidth = useCardBg(theme) && typeof context.availableWidth === "number" && Number.isFinite(context.availableWidth)
           ? context.availableWidth
           : undefined
         out.push(`${renderRows(theme, decision.rows, indent, cardWidth, body.join("\n"))}\n`)

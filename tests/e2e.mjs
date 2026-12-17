@@ -156,6 +156,34 @@ try {
   else if (!second.plain.includes("Installed:") || !second.plain.includes("morning-haze")) fail("/prismantis command", "help missing installed theme list");
   else pass("/prismantis command", "help text rendered (header, Commands:, Figure blocks:, Installed:)");
   stopPi();
+
+  // 3. messageStyle: "framed" renders borderless rounded frames with dual-tone border colors.
+  if (patchedPi && existsSync(join(themesDir, "morning-haze.json"))) {
+    const framedDir = join(work, "agent-framed");
+    mkdirSync(framedDir, { recursive: true });
+    writeFileSync(join(framedDir, "settings.json"), JSON.stringify({ messageStyle: "framed" }));
+    try { tmux(["kill-session", "-t", sessionName]); } catch {}
+    tmux([
+      "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "45",
+      `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${framedDir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${sessionPath}`,
+    ]);
+    const framed = await capture();
+    const lines = framed.ansi.split("\n");
+    const userLine = lines.find((line) => line.includes("show a figure"));
+    const assistantTop = lines.find((line) => line.includes("╭") && line.includes("38;2;129;145;173"));
+    const userTop = lines.find((line) => line.includes("╭") && line.includes("38;2;196;183;220"));
+    if (!userTop) fail("framed message style", "missing user rounded frame in borderAccent (#c4b7dc)");
+    else if (!assistantTop) fail("framed message style", "missing assistant rounded frame in border (#8191ad)");
+    else if (!userLine || !userLine.includes("│")) fail("framed message style", "user message not wrapped in vertical frame");
+    else if (framed.ansi.includes("48;2;55;62;74") || framed.ansi.includes("48;2;65;72;85")) {
+      fail("framed message style", "unexpected card background SGR present in framed mode");
+    } else if (!framed.ansi.includes("pi-copy:")) {
+      fail("framed message style", "OSC8 pi-copy link missing inside framed assistant box");
+    } else {
+      pass("framed message style", "rounded frames rendered (borderAccent user + border assistant, no bg fill)");
+    }
+    stopPi();
+  }
 } finally {
   stopPi();
   if (!process.env.KEEP_E2E) rmSync(work, { recursive: true, force: true });

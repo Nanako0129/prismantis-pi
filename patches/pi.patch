@@ -10,6 +10,80 @@ index 8ddf34a..e4b9041 100644
  	process.env.AI_AGENT = "pi";
  	process.emitWarning = (() => {}) as typeof process.emitWarning;
  
+diff --git a/packages/coding-agent/src/core/settings-defaults.ts b/packages/coding-agent/src/core/settings-defaults.ts
+index 77bcf32..013839b 100644
+--- a/packages/coding-agent/src/core/settings-defaults.ts
++++ b/packages/coding-agent/src/core/settings-defaults.ts
+@@ -44,6 +44,7 @@ export const SETTINGS_DEFAULTS = {
+ 	treeFilterMode: "default",
+ 	editorPaddingX: 0,
+ 	outputPad: 1,
++	messageStyle: "card",
+ 	autocompleteMaxVisible: 5,
+ 	markdown: {
+ 		codeBlockIndent: "  ",
+diff --git a/packages/coding-agent/src/core/settings-manager.ts b/packages/coding-agent/src/core/settings-manager.ts
+index e431d2d..d79d2c6 100644
+--- a/packages/coding-agent/src/core/settings-manager.ts
++++ b/packages/coding-agent/src/core/settings-manager.ts
+@@ -16,6 +16,7 @@ import type {
+ 	DefaultProjectTrust,
+ 	FullscreenExitOutput,
+ 	MermaidRenderingMode,
++	MessageStyle,
+ 	NoticeSettings,
+ 	PackageSource,
+ 	QuietStartup,
+@@ -39,6 +40,7 @@ export type {
+ 	ImageSettings,
+ 	MarkdownSettings,
+ 	MermaidRenderingMode,
++	MessageStyle,
+ 	NoticeSettings,
+ 	PackageSource,
+ 	ProviderRetrySettings,
+@@ -1424,6 +1426,16 @@ export class SettingsManager {
+ 		this.save();
+ 	}
+ 
++	getMessageStyle(): MessageStyle {
++		return this.settings.messageStyle === "framed" ? "framed" : SETTINGS_DEFAULTS.messageStyle;
++	}
++
++	setMessageStyle(style: MessageStyle): void {
++		this.globalSettings.messageStyle = style;
++		this.markModified("messageStyle");
++		this.save();
++	}
++
+ 	getAutocompleteMaxVisible(): number {
+ 		return this.settings.autocompleteMaxVisible ?? SETTINGS_DEFAULTS.autocompleteMaxVisible;
+ 	}
+diff --git a/packages/coding-agent/src/core/settings-schema.ts b/packages/coding-agent/src/core/settings-schema.ts
+index 828d331..160743e 100644
+--- a/packages/coding-agent/src/core/settings-schema.ts
++++ b/packages/coding-agent/src/core/settings-schema.ts
+@@ -404,6 +404,12 @@ export const SettingsSchema = Type.Object(
+ 				default: SETTINGS_DEFAULTS.outputPad,
+ 			}),
+ 		),
++		messageStyle: Type.Optional(
++			Type.Union([Type.Literal("card"), Type.Literal("framed")], {
++				description: "Message presentation style: solid background cards or borderless rounded frames.",
++				default: SETTINGS_DEFAULTS.messageStyle,
++			}),
++		),
+ 		autocompleteMaxVisible: Type.Optional(
+ 			Type.Number({
+ 				description: "Maximum visible items in the autocomplete dropdown.",
+@@ -501,6 +507,7 @@ export interface TerminalSettings extends Static<typeof TerminalSettingsSchema>
+ export interface ImageSettings extends Static<typeof ImageSettingsSchema> {}
+ export interface ThinkingBudgetsSettings extends Static<typeof ThinkingBudgetsSettingsSchema> {}
+ export type MermaidRenderingMode = NonNullable<Static<typeof MarkdownSettingsSchema>["mermaid"]>;
++export type MessageStyle = NonNullable<SettingsInput["messageStyle"]>;
+ export interface MarkdownSettings extends Static<typeof MarkdownSettingsSchema> {}
+ export interface WarningSettings extends Static<typeof WarningSettingsSchema> {}
+ export interface NoticeSettings extends Static<typeof NoticeSettingsSchema> {}
 diff --git a/packages/coding-agent/src/main.ts b/packages/coding-agent/src/main.ts
 index dbd72f5..2318b8b 100644
 --- a/packages/coding-agent/src/main.ts
@@ -24,46 +98,356 @@ index dbd72f5..2318b8b 100644
  	}
  
 diff --git a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
-index 5e3f660..8e0159f 100644
+index 5e3f660..39bdedb 100644
 --- a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
-@@ -161,15 +161,22 @@ export class AssistantMessageComponent extends Container {
- 						"text",
- 						text,
- 						() =>
+@@ -9,7 +9,9 @@ import {
+ 	Text,
+ } from "@earendil-works/pi-tui";
+ import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
++import type { MessageStyle } from "../../../core/settings-manager.ts";
+ import { getMarkdownTheme, theme } from "../theme/theme.ts";
++import { FramedBox } from "./framed-box.ts";
+ import { createMarkdownTransform } from "./markdown-transform.ts";
+ 
+ const OSC133_ZONE_START = "\x1b]133;A\x07";
+@@ -40,6 +42,7 @@ export class AssistantMessageComponent extends Container {
+ 	private isStreaming = false;
+ 	private messageId?: string;
+ 	private timestamp?: string;
++	private messageStyle: MessageStyle;
+ 	private thinkingVisibilityOverrides = new Map<number, boolean>();
+ 	private markdownSlots: MarkdownSlot[] = [];
+ 	private zoneLines?: { source: readonly string[]; lines: string[] };
+@@ -53,6 +56,7 @@ export class AssistantMessageComponent extends Container {
+ 		markdownTransformers: readonly MarkdownTransformer[] = [],
+ 		messageId?: string,
+ 		timestamp?: string,
++		messageStyle: MessageStyle = "card",
+ 	) {
+ 		super();
+ 
+@@ -63,6 +67,7 @@ export class AssistantMessageComponent extends Container {
+ 		this.markdownTransformers = markdownTransformers;
+ 		this.messageId = messageId;
+ 		this.timestamp = timestamp;
++		this.messageStyle = messageStyle;
+ 
+ 		// Container for text/thinking content
+ 		this.contentContainer = new Container();
+@@ -104,6 +109,16 @@ export class AssistantMessageComponent extends Container {
+ 		}
+ 	}
+ 
++	setMessageStyle(style: MessageStyle): void {
++		if (this.messageStyle === style) return;
++		this.messageStyle = style;
++		// Markdown padding, background style and outer frame depend on messageStyle.
++		this.markdownSlots = [];
++		if (this.lastMessage) {
++			this.updateContent(this.lastMessage);
++		}
++	}
++
+ 	override render(width: number): readonly string[] {
+ 		const lines = super.render(width);
+ 		if (this.hasToolCalls || lines.length === 0) {
+@@ -153,15 +168,19 @@ export class AssistantMessageComponent extends Container {
+ 		for (let i = 0; i < message.content.length; i++) {
+ 			const content = message.content[i];
+ 			if (content.type === "text" && content.text.trim()) {
+-				// Assistant text messages with no background - trim the text
+-				// Set paddingY=0 to avoid extra spacing before tool executions
+ 				const text = content.text.trim();
+-				addVisibleChild(
+-					markdownBlock(
+-						"text",
+-						text,
+-						() =>
 -							new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
--								transform: createMarkdownTransform(
--									"assistant",
--									() => this.isStreaming,
--									this.markdownTransformers,
--									this.messageId,
--									this.timestamp,
--								),
++				const framed = this.messageStyle === "framed";
++				const markdown = markdownBlock(
++					"text",
++					text,
++					() =>
++						new Markdown(
++							text,
++							framed ? 0 : this.outputPad,
++							framed ? 0 : 1,
++							this.markdownTheme,
++							framed ? undefined : { bgColor: (text: string) => theme.bg("toolPendingBg", text) },
++							{
+ 								transform: createMarkdownTransform(
+ 									"assistant",
+ 									() => this.isStreaming,
+@@ -169,8 +188,11 @@ export class AssistantMessageComponent extends Container {
+ 									this.messageId,
+ 									this.timestamp,
+ 								),
 -							}),
-+							new Markdown(
-+								text,
-+								this.outputPad,
-+								1,
-+								this.markdownTheme,
-+								{ bgColor: (text: string) => theme.bg("toolPendingBg", text) },
-+								{
-+									transform: createMarkdownTransform(
-+										"assistant",
-+										() => this.isStreaming,
-+										this.markdownTransformers,
-+										this.messageId,
-+										this.timestamp,
-+									),
-+								},
-+							),
- 					),
+-					),
++							},
++						),
++				);
++				addVisibleChild(
++					framed ? new FramedBox(markdown, (str: string) => theme.fg("border", str), 1) : markdown,
  				);
  			} else if (content.type === "thinking") {
+ 				const thinkingBlocks: string[] = [];
+diff --git a/packages/coding-agent/src/modes/interactive/components/framed-box.ts b/packages/coding-agent/src/modes/interactive/components/framed-box.ts
+new file mode 100644
+index 0000000..67f58dc
+--- /dev/null
++++ b/packages/coding-agent/src/modes/interactive/components/framed-box.ts
+@@ -0,0 +1,48 @@
++import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
++
++/**
++ * Rounded-border frame with no background fill, wrapping a single child component.
++ * Reserves 1 column per border side plus horizontal inner padding so the child
++ * receives the exact inner content width.
++ */
++export class FramedBox implements Component {
++	private child: Component;
++	private borderColor: (text: string) => string;
++	private paddingX: number;
++
++	constructor(child: Component, borderColor: (text: string) => string, paddingX = 1) {
++		this.child = child;
++		this.borderColor = borderColor;
++		this.paddingX = paddingX;
++	}
++
++	invalidate(): void {
++		this.child.invalidate();
++	}
++
++	render(width: number): readonly string[] {
++		const frameOverhead = 2 + this.paddingX * 2;
++		if (width < frameOverhead + 2) {
++			return this.child.render(width);
++		}
++		const contentWidth = width - frameOverhead;
++		const innerLines = this.child.render(contentWidth);
++		if (innerLines.length === 0) {
++			return [];
++		}
++		const horiz = "─".repeat(width - 2);
++		const pad = " ".repeat(this.paddingX);
++		const leftBorder = this.borderColor("│") + pad;
++		const rightBorder = this.borderColor("│");
++		const result: string[] = [this.borderColor(`╭${horiz}╮`)];
++		for (const rawLine of innerLines) {
++			const w = visibleWidth(rawLine);
++			const line = w > contentWidth ? truncateToWidth(rawLine, contentWidth, "") : rawLine;
++			const actualWidth = w > contentWidth ? visibleWidth(line) : w;
++			const rightPad = " ".repeat(Math.max(0, contentWidth - actualWidth + this.paddingX));
++			result.push(`${leftBorder}${line}\x1b[0m${rightPad}${rightBorder}`);
++		}
++		result.push(this.borderColor(`╰${horiz}╯`));
++		return result;
++	}
++}
+diff --git a/packages/coding-agent/src/modes/interactive/components/settings-selector.ts b/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
+index c40cbeb..c97a2cc 100644
+--- a/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
++++ b/packages/coding-agent/src/modes/interactive/components/settings-selector.ts
+@@ -20,6 +20,7 @@ import {
+ 	type DefaultProjectTrust,
+ 	type FullscreenExitOutput,
+ 	type MermaidRenderingMode,
++	type MessageStyle,
+ 	type NoticeSettings,
+ 	type QuietStartup,
+ 	type SessionShareDestination,
+@@ -89,6 +90,7 @@ export interface SettingsConfig {
+ 	showHardwareCursor: boolean;
+ 	editorPaddingX: number;
+ 	outputPad: 0 | 1;
++	messageStyle: MessageStyle;
+ 	autocompleteMaxVisible: number;
+ 	quietStartup: QuietStartup;
+ 	defaultProjectTrust: DefaultProjectTrust;
+@@ -128,6 +130,7 @@ export interface SettingsCallbacks {
+ 	onShowHardwareCursorChange: (enabled: boolean) => void;
+ 	onEditorPaddingXChange: (padding: number) => void;
+ 	onOutputPadChange: (padding: 0 | 1) => void;
++	onMessageStyleChange: (style: MessageStyle) => void;
+ 	onAutocompleteMaxVisibleChange: (maxVisible: number) => void;
+ 	onQuietStartupChange: (quiet: QuietStartup) => void;
+ 	onDefaultProjectTrustChange: (defaultProjectTrust: DefaultProjectTrust) => void;
+@@ -881,6 +884,16 @@ export class SettingsSelectorComponent extends Container {
+ 			values: ["0", "1"],
+ 		});
+ 
++		// Message style toggle (insert after output-padding)
++		const messageStyleIndex = items.findIndex((item) => item.id === "output-padding");
++		items.splice(messageStyleIndex + 1, 0, {
++			id: "message-style",
++			label: "Message style",
++			description: "Transcript message presentation: card (solid bg) or framed (no background, rounded frames)",
++			currentValue: config.messageStyle,
++			values: ["card", "framed"],
++		});
++
+ 		// Autocomplete max visible toggle (insert after output-padding)
+ 		const outputPaddingIndex = items.findIndex((item) => item.id === "output-padding");
+ 		items.splice(outputPaddingIndex + 1, 0, {
+@@ -996,6 +1009,9 @@ export class SettingsSelectorComponent extends Container {
+ 					case "output-padding":
+ 						callbacks.onOutputPadChange(newValue === "0" ? 0 : 1);
+ 						break;
++					case "message-style":
++						callbacks.onMessageStyleChange(newValue as MessageStyle);
++						break;
+ 					case "autocomplete-max-visible":
+ 						callbacks.onAutocompleteMaxVisibleChange(parseInt(newValue, 10));
+ 						break;
+diff --git a/packages/coding-agent/src/modes/interactive/components/user-message.ts b/packages/coding-agent/src/modes/interactive/components/user-message.ts
+index 6f01f1d..28fe743 100644
+--- a/packages/coding-agent/src/modes/interactive/components/user-message.ts
++++ b/packages/coding-agent/src/modes/interactive/components/user-message.ts
+@@ -1,6 +1,8 @@
+ import { Container, Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
+ import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
++import type { MessageStyle } from "../../../core/settings-manager.ts";
+ import { getMarkdownTheme, theme } from "../theme/theme.ts";
++import { FramedBox } from "./framed-box.ts";
+ import { createMarkdownTransform } from "./markdown-transform.ts";
+ 
+ const OSC133_ZONE_START = "\x1b]133;A\x07";
+@@ -17,6 +19,7 @@ export class UserMessageComponent extends Container {
+ 	private markdownTransformers: readonly MarkdownTransformer[];
+ 	private messageId?: string;
+ 	private timestamp?: string;
++	private messageStyle: MessageStyle;
+ 	private zoneLines?: { source: readonly string[]; lines: string[] };
+ 
+ 	constructor(
+@@ -26,6 +29,7 @@ export class UserMessageComponent extends Container {
+ 		markdownTransformers: readonly MarkdownTransformer[] = [],
+ 		messageId?: string,
+ 		timestamp?: string,
++		messageStyle: MessageStyle = "card",
+ 	) {
+ 		super();
+ 		this.text = text;
+@@ -34,6 +38,7 @@ export class UserMessageComponent extends Container {
+ 		this.markdownTransformers = markdownTransformers;
+ 		this.messageId = messageId;
+ 		this.timestamp = timestamp;
++		this.messageStyle = messageStyle;
+ 		this.rebuild();
+ 	}
+ 
+@@ -42,32 +47,44 @@ export class UserMessageComponent extends Container {
+ 		this.rebuild();
+ 	}
+ 
++	setMessageStyle(style: MessageStyle): void {
++		if (this.messageStyle === style) return;
++		this.messageStyle = style;
++		this.rebuild();
++	}
++
+ 	private rebuild(): void {
+ 		this.clear();
+-		// The Markdown pads and colors its own background: a Box around it would keep a second full-width copy of every
+-		// line, with identical output.
++		const framed = this.messageStyle === "framed";
++		// The Markdown pads and colors its own background in card mode; framed mode wraps an unpadded Markdown
++		// inside a rounded border with no background fill.
++		const markdown = new Markdown(
++			this.text,
++			framed ? 0 : this.outputPad,
++			framed ? 0 : 1,
++			this.markdownTheme,
++			framed
++				? {
++						color: (content: string) => theme.fg("userMessageText", content),
++					}
++				: {
++						color: (content: string) => theme.fg("userMessageText", content),
++						bgColor: (content: string) => theme.bg("userMessageBg", content),
++					},
++			{
++				preserveOrderedListMarkers: true,
++				preserveBackslashEscapes: true,
++				transform: createMarkdownTransform(
++					"user",
++					() => false,
++					this.markdownTransformers,
++					this.messageId,
++					this.timestamp,
++				),
++			},
++		);
+ 		this.addChild(
+-			new Markdown(
+-				this.text,
+-				this.outputPad,
+-				1,
+-				this.markdownTheme,
+-				{
+-					color: (content: string) => theme.fg("userMessageText", content),
+-					bgColor: (content: string) => theme.bg("userMessageBg", content),
+-				},
+-				{
+-					preserveOrderedListMarkers: true,
+-					preserveBackslashEscapes: true,
+-					transform: createMarkdownTransform(
+-						"user",
+-						() => false,
+-						this.markdownTransformers,
+-						this.messageId,
+-						this.timestamp,
+-					),
+-				},
+-			),
++			framed ? new FramedBox(markdown, (content: string) => theme.fg("borderAccent", content), 1) : markdown,
+ 		);
+ 	}
+ 
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index e41f847..5b759af 100644
+index e41f847..3b6a4b1 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-@@ -2475,7 +2475,7 @@ export class InteractiveMode {
+@@ -128,7 +128,7 @@ import {
+ 	sessionEntryToContextMessages,
+ 	type UsageEntry,
+ } from "../../core/session-manager.ts";
+-import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
++import type { FullscreenExitOutput, MessageStyle, TuiMode } from "../../core/settings-manager.ts";
+ import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
+ import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
+@@ -647,6 +647,7 @@ export class InteractiveMode {
+ 	// Thinking block visibility state
+ 	private hideThinkingBlock = false;
+ 	private outputPad = 1;
++	private messageStyle: MessageStyle = "card";
+ 	private readonly mermaidMarkdownTransformer: MarkdownTransformer = createMermaidMarkdownTransformer({
+ 		getMode: () => this.settingsManager.getMermaidRenderingMode(),
+ 		theme,
+@@ -813,6 +814,8 @@ export class InteractiveMode {
+ 		// Load hide thinking block setting
+ 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+ 		this.outputPad = this.settingsManager.getOutputPad();
++		this.messageStyle = this.settingsManager.getMessageStyle();
++		process.env.PRISMANTIS_PI_MESSAGE_STYLE = this.messageStyle;
+ 
+ 		// Register themes from resource loader and initialize
+ 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
+@@ -2298,6 +2301,8 @@ export class InteractiveMode {
+ 		this.footerDataProvider.setCwd(this.sessionManager.getCwd());
+ 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+ 		this.outputPad = this.settingsManager.getOutputPad();
++		this.messageStyle = this.settingsManager.getMessageStyle();
++		process.env.PRISMANTIS_PI_MESSAGE_STYLE = this.messageStyle;
+ 		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
+ 		const clearOnShrink = this.settingsManager.getClearOnShrink();
+ 		this.ui.setClearOnShrink(clearOnShrink);
+@@ -2475,7 +2480,7 @@ export class InteractiveMode {
  	}
  
  	private getMarkdownTransformers(): MarkdownTransformer[] {
@@ -72,6 +456,77 @@ index e41f847..5b759af 100644
  	}
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
+@@ -3769,6 +3774,9 @@ export class InteractiveMode {
+ 						this.hiddenThinkingLabel,
+ 						this.outputPad,
+ 						this.getMarkdownTransformers(),
++						undefined,
++						undefined,
++						this.messageStyle,
+ 					);
+ 					this.streamingMessage = event.message;
+ 					this.chatContainer.addChild(this.streamingComponent);
+@@ -4238,6 +4246,7 @@ export class InteractiveMode {
+ 								this.getMarkdownTransformers(),
+ 								options?.messageId,
+ 								options?.timestamp,
++								this.messageStyle,
+ 							);
+ 							this.chatContainer.addChild(userComponent);
+ 						}
+@@ -4249,6 +4258,7 @@ export class InteractiveMode {
+ 							this.getMarkdownTransformers(),
+ 							options?.messageId,
+ 							options?.timestamp,
++							this.messageStyle,
+ 						);
+ 						this.chatContainer.addChild(userComponent);
+ 					}
+@@ -4268,6 +4278,7 @@ export class InteractiveMode {
+ 					this.getMarkdownTransformers(),
+ 					options?.messageId,
+ 					options?.timestamp,
++					this.messageStyle,
+ 				);
+ 				this.chatContainer.addChild(assistantComponent);
+ 				break;
+@@ -5282,6 +5293,7 @@ export class InteractiveMode {
+ 					defaultProjectTrust: this.settingsManager.getDefaultProjectTrust(),
+ 					editorPaddingX: this.settingsManager.getEditorPaddingX(),
+ 					outputPad: this.settingsManager.getOutputPad(),
++					messageStyle: this.settingsManager.getMessageStyle(),
+ 					autocompleteMaxVisible: this.settingsManager.getAutocompleteMaxVisible(),
+ 					quietStartup: this.settingsManager.getQuietStartup(),
+ 					clearOnShrink: this.settingsManager.getClearOnShrink(),
+@@ -5421,6 +5433,19 @@ export class InteractiveMode {
+ 						}
+ 						this.ui.requestRender();
+ 					},
++					onMessageStyleChange: (style) => {
++						this.settingsManager.setMessageStyle(style);
++						this.messageStyle = style;
++						process.env.PRISMANTIS_PI_MESSAGE_STYLE = style;
++						for (const container of [this.chatContainer, this.pendingMessagesContainer]) {
++							for (const child of container.children) {
++								if ("setMessageStyle" in child && typeof child.setMessageStyle === "function") {
++									child.setMessageStyle(style);
++								}
++							}
++						}
++						this.ui.requestRender();
++					},
+ 					onAutocompleteMaxVisibleChange: (maxVisible) => {
+ 						this.settingsManager.setAutocompleteMaxVisible(maxVisible);
+ 						this.defaultEditor.setAutocompleteMaxVisible(maxVisible);
+@@ -6835,6 +6860,8 @@ export class InteractiveMode {
+ 			}
+ 			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
+ 			this.outputPad = this.settingsManager.getOutputPad();
++			this.messageStyle = this.settingsManager.getMessageStyle();
++			process.env.PRISMANTIS_PI_MESSAGE_STYLE = this.messageStyle;
+ 			this.rebuildChatFromMessages();
+ 			chatRestoredBeforeSessionStart = true;
+ 		};
 diff --git a/packages/coding-agent/src/modes/interactive/theme/theme.ts b/packages/coding-agent/src/modes/interactive/theme/theme.ts
 index 54be87f..5f73836 100644
 --- a/packages/coding-agent/src/modes/interactive/theme/theme.ts
