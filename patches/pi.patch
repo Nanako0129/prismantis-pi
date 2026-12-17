@@ -118,10 +118,15 @@ index 6487c1c..2c5b9b2 100644
  	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
  }
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index 62d9a3c..6d30f58 100644
+index 62d9a3c..54fc34f 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -7,6 +7,14 @@ import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth,
+@@ -3,10 +3,47 @@ import markedCjkFriendly from "marked-cjk-friendly";
+ import { renderLatex } from "../latex.ts";
+ import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
+ import type { Component } from "../tui.ts";
+-import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
++import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
  
  const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
  
@@ -133,10 +138,39 @@ index 62d9a3c..6d30f58 100644
 +	return hyperlink(theme.codeBlockBorder(label), copyUrl(text));
 +}
 +
++function copyLinks(theme: MarkdownTheme, parts: { label: string; text: string }[]): string {
++	return parts.map((part) => copyButton(theme, part.text, part.label)).join(" ");
++}
++
++function copyLinksRow(theme: MarkdownTheme, parts: { label: string; text: string }[], width: number): string {
++	const plain = parts.map((part) => part.label).join(" ");
++	const pad = " ".repeat(Math.max(0, width - visibleWidth(plain)));
++	return pad + copyLinks(theme, parts);
++}
++
++function escapeHtml(text: string): string {
++	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
++}
++
++function tableHtml(token: Tokens.Table): string {
++	const row = (cells: Tokens.TableCell[], tag: "th" | "td") =>
++		`  <tr>${cells.map((cell) => `<${tag}>${escapeHtml(cell.text)}</${tag}>`).join("")}</tr>`;
++	return [
++		"<table>",
++		"  <thead>",
++		row(token.header, "th"),
++		"  </thead>",
++		"  <tbody>",
++		...token.rows.map((cells) => row(cells, "td")),
++		"  </tbody>",
++		"</table>",
++	].join("\n");
++}
++
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -747,7 +755,7 @@ export class Markdown implements Component {
+@@ -747,7 +784,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
@@ -145,7 +179,7 @@ index 62d9a3c..6d30f58 100644
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -930,7 +938,7 @@ export class Markdown implements Component {
+@@ -930,7 +967,7 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const styledLink = this.theme.link(this.theme.underline(linkText));
@@ -154,11 +188,35 @@ index 62d9a3c..6d30f58 100644
  						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
  						// so we always show only the link text regardless of whether it matches href.
  						result += hyperlink(styledLink, token.href) + stylePrefix;
-@@ -1249,6 +1257,7 @@ export class Markdown implements Component {
+@@ -1199,6 +1236,10 @@ export class Markdown implements Component {
+ 			}
+ 		}
+ 
++		// Copy buttons sit right-aligned above the table (⧉ md / ⧉ art / ⧉ html).
++		const tableStart = lines.length;
++		const tableWidth = 3 * numCols + 1 + columnWidths.reduce((sum, w) => sum + w, 0);
++
+ 		// Render top border
+ 		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
+ 		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
+@@ -1249,6 +1290,20 @@ export class Markdown implements Component {
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
-+		lines.push(copyButton(this.theme, token.raw));
++		const tableArt = stripTerminalSequences(lines.slice(tableStart).join("\n"));
++		lines.splice(
++			tableStart,
++			0,
++			copyLinksRow(
++				this.theme,
++				[
++					{ label: "⧉ md", text: token.raw },
++					{ label: "⧉ art", text: tableArt },
++					{ label: "⧉ html", text: tableHtml(token) },
++				],
++				tableWidth,
++			),
++		);
  
  		if (nextTokenType && nextTokenType !== "space") {
  			lines.push(""); // Add spacing after table
