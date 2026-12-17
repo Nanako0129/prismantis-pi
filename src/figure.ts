@@ -358,8 +358,9 @@ const copyLink = (theme: FigureTheme, label: string, text?: string, url?: string
   return `\x1b]8;;${href}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
 }
 
-const pngUrl = (lines: readonly string[], columns: number): string =>
-  `pi-png:${Buffer.from(JSON.stringify({ lines, columns }), "utf8").toString("base64url")}`
+const pngUrl = (lines: readonly string[], columns: number, open = false): string =>
+  `${open ? "pi-png-open" : "pi-png"}:${Buffer.from(JSON.stringify({ lines, columns }), "utf8").toString("base64url")}`
+const isOrcaSession = (): boolean => Boolean(process.env.ORCA_WORKTREE_ID || process.env.ORCA_WORKSPACE_ID || process.env.ORCA_TERMINAL_HANDLE)
 
 const copyLinksRow = (
   theme: FigureTheme,
@@ -398,7 +399,10 @@ const renderRows = (
     { label: "⧉ source", text: source },
     { label: "⧉ art", text: art },
   ]
-  if (process.platform === "darwin") parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
+  if (process.platform === "darwin") {
+    parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
+    if (isOrcaSession()) parts.push({ label: "▣ open", url: pngUrl(styledRows, artWidth, true) })
+  }
   const links = copyLinksRow(theme, parts, artWidth, indent)
   return [...(links ? [links] : []), ...rendered].join("  \n")
 }

@@ -51,7 +51,7 @@ pi's extension API renders assistant replies with its own built-in Markdown comp
 - the model-only figure hint (via `before_agent_start`)
 - `/prismantis` help command
 
-Not carried over (pi API boundary): copy buttons, code-block cards, table frame styles, prompt/reply bubbles, turn footer, RTL layout. Mermaid diagrams, LaTeX, syntax highlighting, diffs and tool rows are already drawn by pi itself with the active prismantis theme.
+Not carried over (pi API boundary): code-block cards, table frame styles, prompt/reply bubbles, turn footer, RTL layout. Copy buttons and `▣ png` / Orca `▣ open` are provided by the patched-pi section below. Mermaid diagrams, LaTeX, syntax highlighting, diffs and tool rows are already drawn by pi itself with the active prismantis theme.
 
 
 ## Patched pi (core patches) and automatic releases
@@ -59,8 +59,9 @@ Not carried over (pi API boundary): copy buttons, code-block cards, table frame 
 `patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
 
 - assistant replies (text + thinking) are drawn on a full-width `toolPendingBg` background card
-- markdown links always emit OSC8 links, and code blocks / tables get a `⧉ copy` button
+- markdown links always emit OSC8 links; code blocks get `⧉ copy`, tables get `⧉ md ⧉ art ⧉ html`, diagrams/figures get `⧉ source ⧉ art`
 - `pi-copy:` OSC8 links are handled by pi itself (clicking copies to clipboard)
+- `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` also saves `.prismantis-pi/prismantis-pi.png` and opens it in Orca's image viewer via `orca file open --focus` (`pi-png-open:`)
 - extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
 - GitHub alert blockquotes (`> [!NOTE]` etc.) are rendered by prismantis-pi
 - `pi --version` reports `<version> (prismantis)`

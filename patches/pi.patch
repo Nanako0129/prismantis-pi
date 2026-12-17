@@ -73,11 +73,13 @@ index e41f847..5b759af 100644
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..1b7607f 100644
+index 6487c1c..1ca1fcf 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-@@ -1,10 +1,113 @@
+@@ -1,10 +1,116 @@
 +import { spawn } from "node:child_process";
++import { mkdirSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
  import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
 -import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 +import { colorToHex, ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
@@ -88,7 +90,7 @@ index 6487c1c..1b7607f 100644
  
 +
 +// ---- pi-png: art -> PNG on the clipboard (macOS, via JXA/CoreText like prismantis) ----
-+const MAC_IMAGE_COPY = "\nObjC.import('AppKit')\nvar rgb = function (c) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(c[0] / 255, c[1] / 255, c[2] / 255, 1) }\nvar font = $.NSFont.fontWithNameSize('Menlo', 14)\nif (!font) font = $.NSFont.monospacedSystemFontOfSizeWeight(14, 0)\nvar faces = {}\nvar faceOf = function (g) {\n  var key = (g.bold ? 'b' : '') + (g.italic ? 'i' : '')\n  if (!faces[key]) {\n    var face = font\n    if (g.bold) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 2)\n    if (g.italic) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 1)\n    faces[key] = face\n  }\n  return faces[key]\n}\nvar attributes = $.NSMutableDictionary.dictionary\nattributes.setObjectForKey(font, $.NSFontAttributeName)\nattributes.setObjectForKey(rgb(payload.foreground), $.NSForegroundColorAttributeName)\nvar pad = 16\nvar cell = Math.round($('M').sizeWithAttributes(attributes).width * 2) / 2\nvar line = Math.ceil(font.ascender - font.descender + font.leading)\nvar baseline = (line - font.ascender + font.descender) / 2 - font.descender\nvar block = $('\u2588').boundingRectWithSizeOptionsAttributes($.NSMakeSize(1000, 1000), 8, attributes)\nvar width = 2 * pad + Math.ceil(cell * payload.columns)\nvar height = 2 * pad + line * payload.lines.length\nvar bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, width * 2, height * 2, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)\nif (!bitmap) throw new Error('Cannot draw image')\nbitmap.size = $.NSMakeSize(width, height)\n$.NSGraphicsContext.saveGraphicsState\n$.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))\nrgb(payload.background).setFill\n$.NSRectFill($.NSMakeRect(0, 0, width, height))\nvar painted = {}\nvar paintOf = function (g, kern) {\n  var key = [g.color, g.bold, g.italic, kern].join()\n  if (!painted[key]) {\n    var look = attributes.mutableCopy\n    if (g.color) look.setObjectForKey(rgb(g.color), $.NSForegroundColorAttributeName)\n    if (g.bold || g.italic) look.setObjectForKey(faceOf(g), $.NSFontAttributeName)\n    look.setObjectForKey($(kern), $.NSKernAttributeName)\n    painted[key] = look\n  }\n  return painted[key]\n}\nvar advance = {}\nvar stepOf = function (g, text) {\n  var key = [g.bold, g.italic, text].join()\n  if (advance[key] === undefined) advance[key] = $(text).sizeWithAttributes(paintOf(g, 0)).width\n  return advance[key]\n}\nvar snap = function (v) { return Math.round(v * 2) / 2 }\nvar kindOf = function (g) { return g.fill ? 'fill' : /^[\u2500-\u259f]$/.test(g.text) ? 'box' : /^[!-~]$/.test(g.text) ? 'text' : 'one' }\nvar runsOf = function (glyphs) {\n  var runs = []\n  glyphs.forEach(function (g) {\n    var last = runs[runs.length - 1]\n    var kind = kindOf(g)\n    if (last && (kind === 'box' || kind === 'text') && last.kind === kind && last.at + last.text.length === g.at && last.color + '' === g.color + '' && last.bold === g.bold && last.italic === g.italic) last.text += g.text\n    else runs.push({ at: g.at, text: g.text, color: g.color, bold: g.bold, italic: g.italic, fill: g.fill, kind: kind })\n  })\n  return runs\n}\npayload.lines.forEach(function (glyphs, i) {\n  var bottom = height - pad - (i + 1) * line\n  runsOf(glyphs).forEach(function (g) {\n    var x = pad + g.at * cell\n    if (g.kind === 'fill') {\n      rgb(g.color || payload.foreground).setFill\n      return g.fill.forEach(function (r) {\n        var left = snap(x + r[0] * cell)\n        var low = snap(bottom + (1 - r[3]) * line)\n        $.NSRectFill($.NSMakeRect(left, low, snap(x + r[2] * cell) - left, snap(bottom + (1 - r[1]) * line) - low))\n      })\n    }\n    if (g.kind !== 'box') return $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(x, bottom + baseline, 1e6, 1000), 0, paintOf(g, g.kind === 'text' ? cell - stepOf(g, g.text[0]) : 0))\n    $.NSGraphicsContext.saveGraphicsState\n    $.NSRectClip($.NSMakeRect(x, bottom, cell * g.text.length, line))\n    var fit = $.NSAffineTransform.transform\n    fit.translateXByYBy(x, bottom)\n    fit.scaleXByYBy(cell / block.size.width, line / block.size.height)\n    fit.translateXByYBy(-block.origin.x, -block.origin.y)\n    fit.concat\n    $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(0, 0, 1e6, 1000), 0, paintOf(g, block.size.width - stepOf(g, g.text[0])))\n    $.NSGraphicsContext.restoreGraphicsState\n  })\n})\n$.NSGraphicsContext.restoreGraphicsState\nvar png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)\nvar pasteboard = $.NSPasteboard.generalPasteboard\nif (!png || !pasteboard) throw new Error('macOS clipboard is unavailable to this session')\npasteboard.clearContents\nif (!pasteboard.setDataForType(png, $.NSPasteboardTypePNG)) throw new Error('Cannot write clipboard')\nvar back = pasteboard.dataForType($.NSPasteboardTypePNG)\nif (!back || !back.isEqualToData(png)) throw new Error('Clipboard verification failed')\n";
++const MAC_IMAGE_COPY = "\nObjC.import('AppKit')\nvar rgb = function (c) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(c[0] / 255, c[1] / 255, c[2] / 255, 1) }\nvar font = $.NSFont.fontWithNameSize('Menlo', 14)\nif (!font) font = $.NSFont.monospacedSystemFontOfSizeWeight(14, 0)\nvar faces = {}\nvar faceOf = function (g) {\n  var key = (g.bold ? 'b' : '') + (g.italic ? 'i' : '')\n  if (!faces[key]) {\n    var face = font\n    if (g.bold) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 2)\n    if (g.italic) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 1)\n    faces[key] = face\n  }\n  return faces[key]\n}\nvar attributes = $.NSMutableDictionary.dictionary\nattributes.setObjectForKey(font, $.NSFontAttributeName)\nattributes.setObjectForKey(rgb(payload.foreground), $.NSForegroundColorAttributeName)\nvar pad = 16\nvar cell = Math.round($('M').sizeWithAttributes(attributes).width * 2) / 2\nvar line = Math.ceil(font.ascender - font.descender + font.leading)\nvar baseline = (line - font.ascender + font.descender) / 2 - font.descender\nvar block = $('\u2588').boundingRectWithSizeOptionsAttributes($.NSMakeSize(1000, 1000), 8, attributes)\nvar width = 2 * pad + Math.ceil(cell * payload.columns)\nvar height = 2 * pad + line * payload.lines.length\nvar bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, width * 2, height * 2, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)\nif (!bitmap) throw new Error('Cannot draw image')\nbitmap.size = $.NSMakeSize(width, height)\n$.NSGraphicsContext.saveGraphicsState\n$.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))\nrgb(payload.background).setFill\n$.NSRectFill($.NSMakeRect(0, 0, width, height))\nvar painted = {}\nvar paintOf = function (g, kern) {\n  var key = [g.color, g.bold, g.italic, kern].join()\n  if (!painted[key]) {\n    var look = attributes.mutableCopy\n    if (g.color) look.setObjectForKey(rgb(g.color), $.NSForegroundColorAttributeName)\n    if (g.bold || g.italic) look.setObjectForKey(faceOf(g), $.NSFontAttributeName)\n    look.setObjectForKey($(kern), $.NSKernAttributeName)\n    painted[key] = look\n  }\n  return painted[key]\n}\nvar advance = {}\nvar stepOf = function (g, text) {\n  var key = [g.bold, g.italic, text].join()\n  if (advance[key] === undefined) advance[key] = $(text).sizeWithAttributes(paintOf(g, 0)).width\n  return advance[key]\n}\nvar snap = function (v) { return Math.round(v * 2) / 2 }\nvar kindOf = function (g) { return g.fill ? 'fill' : /^[\u2500-\u259f]$/.test(g.text) ? 'box' : /^[!-~]$/.test(g.text) ? 'text' : 'one' }\nvar runsOf = function (glyphs) {\n  var runs = []\n  glyphs.forEach(function (g) {\n    var last = runs[runs.length - 1]\n    var kind = kindOf(g)\n    if (last && (kind === 'box' || kind === 'text') && last.kind === kind && last.at + last.text.length === g.at && last.color + '' === g.color + '' && last.bold === g.bold && last.italic === g.italic) last.text += g.text\n    else runs.push({ at: g.at, text: g.text, color: g.color, bold: g.bold, italic: g.italic, fill: g.fill, kind: kind })\n  })\n  return runs\n}\npayload.lines.forEach(function (glyphs, i) {\n  var bottom = height - pad - (i + 1) * line\n  runsOf(glyphs).forEach(function (g) {\n    var x = pad + g.at * cell\n    if (g.kind === 'fill') {\n      rgb(g.color || payload.foreground).setFill\n      return g.fill.forEach(function (r) {\n        var left = snap(x + r[0] * cell)\n        var low = snap(bottom + (1 - r[3]) * line)\n        $.NSRectFill($.NSMakeRect(left, low, snap(x + r[2] * cell) - left, snap(bottom + (1 - r[1]) * line) - low))\n      })\n    }\n    if (g.kind !== 'box') return $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(x, bottom + baseline, 1e6, 1000), 0, paintOf(g, g.kind === 'text' ? cell - stepOf(g, g.text[0]) : 0))\n    $.NSGraphicsContext.saveGraphicsState\n    $.NSRectClip($.NSMakeRect(x, bottom, cell * g.text.length, line))\n    var fit = $.NSAffineTransform.transform\n    fit.translateXByYBy(x, bottom)\n    fit.scaleXByYBy(cell / block.size.width, line / block.size.height)\n    fit.translateXByYBy(-block.origin.x, -block.origin.y)\n    fit.concat\n    $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(0, 0, 1e6, 1000), 0, paintOf(g, block.size.width - stepOf(g, g.text[0])))\n    $.NSGraphicsContext.restoreGraphicsState\n  })\n})\n$.NSGraphicsContext.restoreGraphicsState\nvar png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)\nif (payload.output) { if (!png.writeToFileAtomically(payload.output, true)) throw new Error('Cannot write image file') }\nvar pasteboard = $.NSPasteboard.generalPasteboard\nif (!png || !pasteboard) throw new Error('macOS clipboard is unavailable to this session')\npasteboard.clearContents\nif (!pasteboard.setDataForType(png, $.NSPasteboardTypePNG)) throw new Error('Cannot write clipboard')\nvar back = pasteboard.dataForType($.NSPasteboardTypePNG)\nif (!back || !back.isEqualToData(png)) throw new Error('Clipboard verification failed')\n";
 +
 +type PngGlyph = { at: number; text: string; color?: number[]; bold?: boolean; italic?: boolean; fill?: number[][] };
 +
@@ -165,18 +167,19 @@ index 6487c1c..1b7607f 100644
 +	}).join("");
 +}
 +
-+function copyPngImage(url: string, done: (ok: boolean) => void): void {
++function copyPngImage(url: string, done: (ok: boolean) => void, outputPath?: string): void {
 +	if (process.platform !== "darwin") { done(false); return; }
-+	let payload: { lines?: unknown; columns?: unknown; foreground?: number[]; background?: number[] };
++	let payload: { lines?: unknown; columns?: unknown; foreground?: number[]; background?: number[]; output?: string };
 +	try {
-+		payload = JSON.parse(Buffer.from(url.slice("pi-png:".length), "base64url").toString("utf8"));
++		payload = JSON.parse(Buffer.from(url.slice(url.indexOf(":") + 1), "base64url").toString("utf8"));
 +	} catch { done(false); return; }
++	if (outputPath) payload.output = outputPath;
 +	const rows = Array.isArray(payload.lines) ? payload.lines.filter((line): line is string => typeof line === "string") : [];
 +	const columns = Number.isFinite(payload.columns) ? Number(payload.columns) : Math.max(0, ...rows.map((line) => visibleWidth(line)));
 +	const foreground = Array.isArray(payload.foreground) ? payload.foreground : rgbFromTheme("text", [220, 220, 230]);
 +	const background = Array.isArray(payload.background) ? payload.background : rgbFromTheme("toolPendingBg", [24, 24, 37]);
 +	const lines = rows.map((line) => pngAnsiGlyphs(line));
-+	const json = JSON.stringify({ lines, columns, foreground, background });
++	const json = JSON.stringify({ lines, columns, foreground, background, output: payload.output });
 +	const script = `var payload = ${pngAsciiJson(json)}\n${MAC_IMAGE_COPY}`;
 +	let settled = false;
 +	const finish = (ok: boolean) => { if (settled) return; settled = true; done(ok); };
@@ -191,7 +194,7 @@ index 6487c1c..1b7607f 100644
  export interface InteractiveTuiOptions {
  	readonly tuiMode: "regular" | "fullscreen";
  	readonly showHardwareCursor: boolean;
-@@ -23,7 +126,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -23,7 +129,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  	const terminal = options.terminal ?? new ProcessTerminal();
  	if (options.tuiMode === "fullscreen") {
  		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
@@ -201,12 +204,24 @@ index 6487c1c..1b7607f 100644
  			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
  			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
  			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-@@ -32,7 +136,25 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -32,7 +139,37 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
  				return theme.bg("selectedBg", theme.fg("text", label));
  			},
 -			openUrl: openBrowser,
 +			openUrl: (url) => {
++				if (url.startsWith("pi-png-open:")) {
++					const absPath = resolve(process.cwd(), ".prismantis-pi", "prismantis-pi.png");
++					try { mkdirSync(dirname(absPath), { recursive: true }); } catch {}
++					copyPngImage(url, (ok) => {
++						if (!ok) { screen?.flash("Open failed"); return; }
++						const orca = process.env.ORCA_CLI_COMMAND || (process.env.ORCA_CLI_BIN_DIR ? join(process.env.ORCA_CLI_BIN_DIR, "orca") : "orca");
++						const child = spawn(orca, ["file", "open", absPath, "--focus", "--json"], { stdio: "ignore" });
++						child.on("error", () => screen?.flash("Open failed"));
++						child.on("exit", (code) => screen?.flash(code === 0 ? "Opened in Orca" : "Open failed"));
++					}, absPath);
++					return;
++				}
 +				if (url.startsWith("pi-png:")) {
 +					copyPngImage(url, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
 +					return;
@@ -228,7 +243,7 @@ index 6487c1c..1b7607f 100644
  			onRightClickPaste: options.onRightClickPaste,
  			copyOnSelect: options.fullscreenCopyOnSelect,
  			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
-@@ -45,6 +167,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -45,6 +182,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				}
  			},
  		});
@@ -237,7 +252,7 @@ index 6487c1c..1b7607f 100644
  	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
  }
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index 62d9a3c..f0c4456 100644
+index 62d9a3c..e94b2cd 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
 @@ -3,10 +3,49 @@ import markedCjkFriendly from "marked-cjk-friendly";
@@ -320,7 +335,7 @@ index 62d9a3c..f0c4456 100644
  		// Render top border
  		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
-@@ -1249,6 +1292,18 @@ export class Markdown implements Component {
+@@ -1249,6 +1292,21 @@ export class Markdown implements Component {
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
@@ -334,6 +349,9 @@ index 62d9a3c..f0c4456 100644
 +		if (process.platform === "darwin") {
 +			const payload = Buffer.from(JSON.stringify({ lines: tableArtLines, columns: tableWidth }), "utf8").toString("base64url");
 +			buttons.push({ label: "▣ png", url: `pi-png:${payload}` });
++			if (process.env.ORCA_WORKTREE_ID || process.env.ORCA_WORKSPACE_ID || process.env.ORCA_TERMINAL_HANDLE) {
++				buttons.push({ label: "▣ open", url: `pi-png-open:${payload}` });
++			}
 +		}
 +		lines.splice(tableStart, 0, copyLinksRow(this.theme, buttons, tableWidth));
  
