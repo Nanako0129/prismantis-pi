@@ -352,31 +352,54 @@ const styledRun = (theme: FigureTheme, run: FigureRun): string => {
 
 const BG_TOKEN = "toolPendingBg"
 
-// Click-to-copy button only exists in the patched pi (it understands pi-copy: OSC 8 URLs).
-// Official pi has no copy handler and would try to open the URL, so hide it there.
-const copyButtonRow = (theme: FigureTheme, text: string): string => {
-  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return ""
+// Click-to-copy buttons only exist in patched pi (it understands pi-copy: OSC 8 URLs).
+const copyLink = (theme: FigureTheme, label: string, text: string): string => {
   const payload = Buffer.from(text, "utf8").toString("base64url")
-  const label = theme.fg("muted", "⧉ copy")
-  return `  \n${codeSpan(`\x1b]8;;pi-copy:${payload}\x07${label}\x1b]8;;\x07`)}`
+  return `\x1b]8;;pi-copy:${payload}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
 }
 
-const renderRows = (theme: FigureTheme, rows: readonly (readonly FigureRun[])[], indent = "", cardWidth?: number): string => {
-  const rendered = rows
-    .map((row) => {
-      const styled = row.map((run) => styledRun(theme, run)).join("")
-      if (!theme.bg) return indent + codeSpan(styled)
-      const text = row.map((run) => run.text).join("")
-      const room = typeof cardWidth === "number" && Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
-      const rowWidth = width(text)
-      const left = rowWidth > 0 && room > rowWidth ? 1 : 0
-      const right = Math.max(0, room - left - rowWidth)
-      const padded = `${" ".repeat(left)}${styled}${" ".repeat(right)}`
-      return indent + codeSpan(theme.bg!(BG_TOKEN, padded))
-    })
-    .join("  \n")
+const copyLinksRow = (
+  theme: FigureTheme,
+  parts: readonly { label: string; text: string }[],
+  artWidth: number,
+  indent: string,
+): string | null => {
+  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
+  const plain = parts.map((part) => part.label).join(" ")
+  const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
+  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text)).join(" "))}`
+}
+
+const renderRows = (
+  theme: FigureTheme,
+  rows: readonly (readonly FigureRun[])[],
+  indent = "",
+  cardWidth?: number,
+  source = "",
+): string => {
+  const rendered = rows.map((row) => {
+    const styled = row.map((run) => styledRun(theme, run)).join("")
+    if (!theme.bg) return indent + codeSpan(styled)
+    const text = row.map((run) => run.text).join("")
+    const room = typeof cardWidth === "number" && Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
+    const rowWidth = width(text)
+    const left = rowWidth > 0 && room > rowWidth ? 1 : 0
+    const right = Math.max(0, room - left - rowWidth)
+    const padded = `${" ".repeat(left)}${styled}${" ".repeat(right)}`
+    return indent + codeSpan(theme.bg!(BG_TOKEN, padded))
+  })
   const art = rows.map((row) => row.map((run) => run.text).join("")).join("\n")
-  return rendered + copyButtonRow(theme, art)
+  const artWidth = Math.max(0, ...art.split("\n").map(width))
+  const links = copyLinksRow(
+    theme,
+    [
+      { label: "⧉ source", text: source },
+      { label: "⧉ art", text: art },
+    ],
+    artWidth,
+    indent,
+  )
+  return [...(links ? [links] : []), ...rendered].join("  \n")
 }
 
 const withWarning = (raw: string, theme: FigureTheme, warning: string, indent = ""): string => {
@@ -437,7 +460,7 @@ export const createFigureMarkdownTransformer =
         const cardWidth = theme.bg && typeof context.availableWidth === "number" && Number.isFinite(context.availableWidth)
           ? context.availableWidth
           : undefined
-        out.push(`${renderRows(theme, decision.rows, indent, cardWidth)}\n`)
+        out.push(`${renderRows(theme, decision.rows, indent, cardWidth, body.join("\n"))}\n`)
       }
       at = end + 1
     }

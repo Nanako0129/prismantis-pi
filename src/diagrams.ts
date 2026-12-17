@@ -575,17 +575,37 @@ const codeSpan = (line: string): string => {
   return `${fence}${padding}${content}${padding}${fence}`
 }
 
-const copyButtonRow = (theme: DiagramTheme, text: string): string => {
-  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return ""
+const copyLink = (theme: DiagramTheme, label: string, text: string): string => {
   const payload = Buffer.from(text, "utf8").toString("base64url")
-  return `  \n${codeSpan(`\x1b]8;;pi-copy:${payload}\x07${theme.fg("muted", "⧉ copy")}\x1b]8;;\x07`)}`
+  return `\x1b]8;;pi-copy:${payload}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
+}
+
+// Right-aligned button row above the art, like prismantis: ⧉ source  ⧉ art.
+const copyLinksRow = (
+  theme: DiagramTheme,
+  parts: readonly { label: string; text: string }[],
+  artWidth: number,
+  indent: string,
+): string | null => {
+  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
+  const plain = parts.map((part) => part.label).join(" ")
+  const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
+  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text)).join(" "))}`
 }
 
 const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string): string => {
-  const rows = artRows(art, source, theme)
-    .map((row) => `${indent}${codeSpan(row)}`)
-    .join("  \n")
-  return rows + copyButtonRow(theme, art.text) + "\n"
+  const rows = artRows(art, source, theme).map((row) => `${indent}${codeSpan(row)}`)
+  const artWidth = Math.max(0, ...art.text.split("\n").map(width))
+  const links = copyLinksRow(
+    theme,
+    [
+      { label: "⧉ source", text: source },
+      { label: "⧉ art", text: art.text },
+    ],
+    artWidth,
+    indent,
+  )
+  return [...(links ? [links] : []), ...rows].join("  \n") + "\n"
 }
 
 const withWarning = (raw: string, theme: DiagramTheme, warning: string, indent = ""): string => {
