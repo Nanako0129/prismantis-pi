@@ -55,7 +55,8 @@ chmod 0755 "$UPDATER"
   printf 'npm=%s\n' "$NPM_BIN"
   printf 'pi_bin=%s\n' "$PI_BIN"
 } > "$CONFIG"
-chmod 0644 "$CONFIG" "$UPDATER"
+chmod 0644 "$CONFIG"
+chmod 0755 "$UPDATER"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
   mkdir -p "$(dirname "$PLIST")"

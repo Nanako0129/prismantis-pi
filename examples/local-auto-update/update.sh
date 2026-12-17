@@ -75,7 +75,7 @@ case "$MODE" in
     last="$(cat "$LAST_CHECK_FILE" 2>/dev/null || true)"
     if [[ "$last" =~ ^[0-9]+$ ]] && (( now - last < THROTTLE_SECONDS )); then exit 0; fi
     printf '%s\n' "$now" > "$LAST_CHECK_FILE"
-    ( "$SCRIPT_PATH" --unattended-run >> "$LOG_FILE" 2>&1 & ) 2>/dev/null || true
+    ( /bin/bash "$SCRIPT_PATH" --unattended-run >> "$LOG_FILE" 2>&1 & ) 2>/dev/null || true
     exit 0
     ;;
   --unattended-run)
