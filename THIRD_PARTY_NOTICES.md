@@ -1,6 +1,6 @@
 # Third-party notices
 
-Portions of this package are derived from [prismantis](https://github.com/NahumLitvin/prismantis) (MIT, Copyright (c) Nahum Litvin) and from the projects it vendors:
+Portions of this package are derived from [prismantis](https://github.com/NahumLitvin/prismantis) (MIT, Copyright (c) 2026 Nahum Litvin) and from the projects it vendors:
 
 - `src/vendor/mermaid-text.js` is built from [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid) 1.1.3.
 
@@ -16,4 +16,22 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-The colour themes are MIT-licensed palettes credited by the upstream prismantis repository in `plugin/THIRD_PARTY_NOTICES.md`.
+- `patches/pi.patch` targets [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui`, MIT, Copyright (c) 2026 Earendil Inc.).
+
+## Color palettes
+
+Each preset in `data/presets.ts` maps a published palette onto prismantis tokens (via upstream `plugin/hooks/presets.ts`), and `themes/morning-haze.json` uses the `morning-haze` palette from [coralline](https://github.com/Nanako0129/coralline) (MIT, Copyright (c) 2026 Nanako0129). All listed palettes are MIT licensed.
+
+| Preset | Source | Copyright |
+| --- | --- | --- |
+| `catppuccin-mocha`, `catppuccin-latte` | [catppuccin/palette](https://github.com/catppuccin/palette) | Copyright (c) 2021 Catppuccin |
+| `dracula` | [dracula/dracula-theme](https://github.com/dracula/dracula-theme) | Copyright (c) 2023 Dracula Theme |
+| `nord` | [nordtheme/nord](https://github.com/nordtheme/nord) | Copyright (c) 2016-present Sven Greb |
+| `tokyo-night` | [tokyo-night/tokyo-night-vscode-theme](https://github.com/tokyo-night/tokyo-night-vscode-theme) | Copyright (c) 2018-present Enkia |
+| `gruvbox-dark`, `gruvbox-light` | [morhetz/gruvbox](https://github.com/morhetz/gruvbox) | Pavel Pertsev, MIT/X11 as stated in its README |
+| `rose-pine`, `rose-pine-dawn` | [rose-pine/rose-pine-palette](https://github.com/rose-pine/rose-pine-palette) | Copyright (c) mvllow |
+| `everforest` | [sainnhe/everforest](https://github.com/sainnhe/everforest) | Copyright (c) 2019 sainnhe |
+| `github-dark`, `github-light` | [primer/primitives](https://github.com/primer/primitives) 7.10.0 via [primer/github-vscode-theme](https://github.com/primer/github-vscode-theme) | Copyright (c) 2018 GitHub Inc. |
+| `one-dark` | [atom/one-dark-syntax](https://github.com/atom/one-dark-syntax) | Copyright (c) 2016 GitHub Inc. |
+| `solarized-dark`, `solarized-light` | [altercation/solarized](https://github.com/altercation/solarized) | Copyright (c) 2011 Ethan Schoonover |
+| `neon` | [wverri/neon-hud](https://github.com/wverri/neon-hud) | Copyright (c) 2026 wverri |

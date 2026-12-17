@@ -147,3 +147,15 @@ calico-claude's SessionStart hook. The updater self-heals an official npm overwr
 node --test tests/*.test.mjs
 PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 9 checks vs stock 7
 ```
+
+## Acknowledgements
+
+- [prismantis](https://github.com/NahumLitvin/prismantis) by Nahum Litvin — the original Claude Code formatter that provides the `figure` layout/reframe engine, ASCII/box-drawing diagram and chart renderers, GitHub alert styling, and the 17 color presets.
+- [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid) by Craft Docs — the Mermaid parser and text renderer vendored in `src/vendor/mermaid-text.js`.
+- [pi](https://github.com/earendil-works/pi) by Earendil Inc. (Mario Zechner) — the coding agent harness, theme schema, and TUI runtime extended by `patches/pi.patch`.
+- [coralline](https://github.com/Nanako0129/coralline) — source of the default `morning-haze` personal theme palette.
+- Upstream MIT-licensed color palette authors (Catppuccin, Dracula, Nord, Tokyo Night, Gruvbox, Rosé Pine, Everforest, GitHub Primer, One Dark, Solarized, and Neon HUD); see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+
+## License
+
+[MIT License](./LICENSE) — see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for derived code and third-party palette notices.
