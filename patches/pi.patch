@@ -72,25 +72,140 @@ index e41f847..5b759af 100644
  	}
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
+diff --git a/packages/coding-agent/src/modes/interactive/theme/theme.ts b/packages/coding-agent/src/modes/interactive/theme/theme.ts
+index 54be87f..5f73836 100644
+--- a/packages/coding-agent/src/modes/interactive/theme/theme.ts
++++ b/packages/coding-agent/src/modes/interactive/theme/theme.ts
+@@ -26,6 +26,7 @@ import chalk from "chalk";
+ import { getCustomThemesDir, getThemesDir } from "../../../config.ts";
+ import type { SourceInfo } from "../../../core/source-info.ts";
+ import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts";
++import { artPngFileUrl, isOrcaSession, prefetchArtPng } from "../../../utils/art-png.ts";
+ import { getHighlightLanguageCount, highlight, supportsLanguage } from "../../../utils/syntax-highlight.ts";
+ import { stripBom } from "../../../utils/text.ts";
+ import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
+@@ -1066,6 +1067,10 @@ export function getLanguageFromPath(filePath: string): string | undefined {
+ export function getMarkdownTheme(): MarkdownTheme {
+ 	return {
+ 		heading: (text: string) => theme.fg("mdHeading", text),
++		artPng: {
++			fileUrl: (payloadUrl) => (isOrcaSession() ? artPngFileUrl(payloadUrl) : undefined),
++			prefetch: (payloadUrl) => prefetchArtPng(payloadUrl),
++		},
+ 		link: (text: string) => theme.fg("mdLink", text),
+ 		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
+ 		code: (text: string) => theme.fg("mdCode", text),
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..1ca1fcf 100644
+index 6487c1c..36f4288 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-@@ -1,10 +1,116 @@
+@@ -1,10 +1,14 @@
 +import { spawn } from "node:child_process";
-+import { mkdirSync } from "node:fs";
-+import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
  import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
--import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
-+import { colorToHex, ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
+ import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
++import { artPngFilePath, exportArtPng, isOrcaSession, orcaRepoRoot } from "../../utils/art-png.ts";
  import { copyToClipboard } from "../../utils/clipboard.ts";
  import { openBrowser } from "../../utils/open-browser.ts";
  import { keyDisplayText } from "./components/keybinding-hints.ts";
  import { theme } from "./theme/theme.ts";
  
 +
-+// ---- pi-png: art -> PNG on the clipboard (macOS, via JXA/CoreText like prismantis) ----
-+const MAC_IMAGE_COPY = "\nObjC.import('AppKit')\nvar rgb = function (c) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(c[0] / 255, c[1] / 255, c[2] / 255, 1) }\nvar font = $.NSFont.fontWithNameSize('Menlo', 14)\nif (!font) font = $.NSFont.monospacedSystemFontOfSizeWeight(14, 0)\nvar faces = {}\nvar faceOf = function (g) {\n  var key = (g.bold ? 'b' : '') + (g.italic ? 'i' : '')\n  if (!faces[key]) {\n    var face = font\n    if (g.bold) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 2)\n    if (g.italic) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 1)\n    faces[key] = face\n  }\n  return faces[key]\n}\nvar attributes = $.NSMutableDictionary.dictionary\nattributes.setObjectForKey(font, $.NSFontAttributeName)\nattributes.setObjectForKey(rgb(payload.foreground), $.NSForegroundColorAttributeName)\nvar pad = 16\nvar cell = Math.round($('M').sizeWithAttributes(attributes).width * 2) / 2\nvar line = Math.ceil(font.ascender - font.descender + font.leading)\nvar baseline = (line - font.ascender + font.descender) / 2 - font.descender\nvar block = $('\u2588').boundingRectWithSizeOptionsAttributes($.NSMakeSize(1000, 1000), 8, attributes)\nvar width = 2 * pad + Math.ceil(cell * payload.columns)\nvar height = 2 * pad + line * payload.lines.length\nvar bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, width * 2, height * 2, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)\nif (!bitmap) throw new Error('Cannot draw image')\nbitmap.size = $.NSMakeSize(width, height)\n$.NSGraphicsContext.saveGraphicsState\n$.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))\nrgb(payload.background).setFill\n$.NSRectFill($.NSMakeRect(0, 0, width, height))\nvar painted = {}\nvar paintOf = function (g, kern) {\n  var key = [g.color, g.bold, g.italic, kern].join()\n  if (!painted[key]) {\n    var look = attributes.mutableCopy\n    if (g.color) look.setObjectForKey(rgb(g.color), $.NSForegroundColorAttributeName)\n    if (g.bold || g.italic) look.setObjectForKey(faceOf(g), $.NSFontAttributeName)\n    look.setObjectForKey($(kern), $.NSKernAttributeName)\n    painted[key] = look\n  }\n  return painted[key]\n}\nvar advance = {}\nvar stepOf = function (g, text) {\n  var key = [g.bold, g.italic, text].join()\n  if (advance[key] === undefined) advance[key] = $(text).sizeWithAttributes(paintOf(g, 0)).width\n  return advance[key]\n}\nvar snap = function (v) { return Math.round(v * 2) / 2 }\nvar kindOf = function (g) { return g.fill ? 'fill' : /^[\u2500-\u259f]$/.test(g.text) ? 'box' : /^[!-~]$/.test(g.text) ? 'text' : 'one' }\nvar runsOf = function (glyphs) {\n  var runs = []\n  glyphs.forEach(function (g) {\n    var last = runs[runs.length - 1]\n    var kind = kindOf(g)\n    if (last && (kind === 'box' || kind === 'text') && last.kind === kind && last.at + last.text.length === g.at && last.color + '' === g.color + '' && last.bold === g.bold && last.italic === g.italic) last.text += g.text\n    else runs.push({ at: g.at, text: g.text, color: g.color, bold: g.bold, italic: g.italic, fill: g.fill, kind: kind })\n  })\n  return runs\n}\npayload.lines.forEach(function (glyphs, i) {\n  var bottom = height - pad - (i + 1) * line\n  runsOf(glyphs).forEach(function (g) {\n    var x = pad + g.at * cell\n    if (g.kind === 'fill') {\n      rgb(g.color || payload.foreground).setFill\n      return g.fill.forEach(function (r) {\n        var left = snap(x + r[0] * cell)\n        var low = snap(bottom + (1 - r[3]) * line)\n        $.NSRectFill($.NSMakeRect(left, low, snap(x + r[2] * cell) - left, snap(bottom + (1 - r[1]) * line) - low))\n      })\n    }\n    if (g.kind !== 'box') return $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(x, bottom + baseline, 1e6, 1000), 0, paintOf(g, g.kind === 'text' ? cell - stepOf(g, g.text[0]) : 0))\n    $.NSGraphicsContext.saveGraphicsState\n    $.NSRectClip($.NSMakeRect(x, bottom, cell * g.text.length, line))\n    var fit = $.NSAffineTransform.transform\n    fit.translateXByYBy(x, bottom)\n    fit.scaleXByYBy(cell / block.size.width, line / block.size.height)\n    fit.translateXByYBy(-block.origin.x, -block.origin.y)\n    fit.concat\n    $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(0, 0, 1e6, 1000), 0, paintOf(g, block.size.width - stepOf(g, g.text[0])))\n    $.NSGraphicsContext.restoreGraphicsState\n  })\n})\n$.NSGraphicsContext.restoreGraphicsState\nvar png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)\nif (payload.output) { if (!png.writeToFileAtomically(payload.output, true)) throw new Error('Cannot write image file') }\nvar pasteboard = $.NSPasteboard.generalPasteboard\nif (!png || !pasteboard) throw new Error('macOS clipboard is unavailable to this session')\npasteboard.clearContents\nif (!pasteboard.setDataForType(png, $.NSPasteboardTypePNG)) throw new Error('Cannot write clipboard')\nvar back = pasteboard.dataForType($.NSPasteboardTypePNG)\nif (!back || !back.isEqualToData(png)) throw new Error('Clipboard verification failed')\n";
+ export interface InteractiveTuiOptions {
+ 	readonly tuiMode: "regular" | "fullscreen";
+ 	readonly showHardwareCursor: boolean;
+@@ -23,7 +27,14 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 	const terminal = options.terminal ?? new ProcessTerminal();
+ 	if (options.tuiMode === "fullscreen") {
+ 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
+-		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
++		let screen: TuiAltScreen | undefined;
++		const openInOrca = (filePath: string) => {
++			const orca = process.env.ORCA_CLI_COMMAND || (process.env.ORCA_CLI_BIN_DIR ? `${process.env.ORCA_CLI_BIN_DIR}/orca` : "orca");
++			const child = spawn(orca, ["file", "open", filePath, "--json"], { cwd: orcaRepoRoot(), stdio: "ignore" });
++			child.on("error", () => screen?.flash("Open failed"));
++			child.on("exit", (code) => screen?.flash(code === 0 ? "Opened in Orca" : "Open failed"));
++		};
++		screen = new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
+ 			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
+ 			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
+ 			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
+@@ -32,7 +43,39 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
+ 				return theme.bg("selectedBg", theme.fg("text", label));
+ 			},
+-			openUrl: openBrowser,
++			openUrl: (url) => {
++				if (url.startsWith("pi-png:")) {
++					exportArtPng(url, undefined, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
++					return;
++				}
++				if (url.startsWith("pi-copy:")) {
++					try {
++						const text = Buffer.from(url.slice("pi-copy:".length), "base64url").toString("utf8");
++						void copyToClipboard(text).then(
++							() => screen?.flash("Copied!"),
++							() => screen?.flash("Copy failed"),
++						);
++					} catch {
++						screen?.flash("Copy failed");
++					}
++					return;
++				}
++				if (url.startsWith("pi-png-open:")) {
++					const outputPath = artPngFilePath(url);
++					exportArtPng(url, outputPath, (ok) => {
++						if (!ok || !isOrcaSession()) { screen?.flash(ok ? "Rendered" : "Open failed"); return; }
++						openInOrca(outputPath);
++					});
++					return;
++				}
++				if (url.startsWith("file:") && isOrcaSession()) {
++					let filePath: string;
++					try { filePath = fileURLToPath(url.replace(/#.*$/, "")); } catch { openBrowser(url); return; }
++					openInOrca(filePath);
++					return;
++				}
++				openBrowser(url);
++			},
+ 			onRightClickPaste: options.onRightClickPaste,
+ 			copyOnSelect: options.fullscreenCopyOnSelect,
+ 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
+@@ -45,6 +88,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 				}
+ 			},
+ 		});
++		return screen;
+ 	}
+ 	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
+ }
+diff --git a/packages/coding-agent/src/utils/art-png.ts b/packages/coding-agent/src/utils/art-png.ts
+new file mode 100644
+index 0000000..70b90ef
+--- /dev/null
++++ b/packages/coding-agent/src/utils/art-png.ts
+@@ -0,0 +1,163 @@
++import { spawn } from "node:child_process";
++import { createHash } from "node:crypto";
++import { existsSync, mkdirSync } from "node:fs";
++import { join, sep } from "node:path";
++import { colorToHex, visibleWidth } from "@earendil-works/pi-tui";
++import { theme } from "../modes/interactive/theme/theme.ts";
++
++/** Directory that holds the art PNGs: pi's cwd when it sits inside Orca's workspace root, else that root. */
++export function orcaRepoRoot(): string {
++	const root = process.env.ORCA_WORKSPACE_ROOT;
++	const cwd = process.cwd();
++	if (!root) return cwd;
++	return cwd === root || cwd.startsWith(`${root}${sep}`) ? cwd : root;
++}
++
++export function isOrcaSession(): boolean {
++	return Boolean(process.env.ORCA_WORKTREE_ID || process.env.ORCA_WORKSPACE_ID || process.env.ORCA_TERMINAL_HANDLE);
++}
++
++const MAC_IMAGE_DRAW = "\nObjC.import('AppKit')\nvar rgb = function (c) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(c[0] / 255, c[1] / 255, c[2] / 255, 1) }\nvar font = $.NSFont.fontWithNameSize('Menlo', 14)\nif (!font) font = $.NSFont.monospacedSystemFontOfSizeWeight(14, 0)\nvar faces = {}\nvar faceOf = function (g) {\n  var key = (g.bold ? 'b' : '') + (g.italic ? 'i' : '')\n  if (!faces[key]) {\n    var face = font\n    if (g.bold) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 2)\n    if (g.italic) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 1)\n    faces[key] = face\n  }\n  return faces[key]\n}\nvar attributes = $.NSMutableDictionary.dictionary\nattributes.setObjectForKey(font, $.NSFontAttributeName)\nattributes.setObjectForKey(rgb(payload.foreground), $.NSForegroundColorAttributeName)\nvar pad = 16\nvar cell = Math.round($('M').sizeWithAttributes(attributes).width * 2) / 2\nvar line = Math.ceil(font.ascender - font.descender + font.leading)\nvar baseline = (line - font.ascender + font.descender) / 2 - font.descender\nvar block = $('\u2588').boundingRectWithSizeOptionsAttributes($.NSMakeSize(1000, 1000), 8, attributes)\nvar width = 2 * pad + Math.ceil(cell * payload.columns)\nvar height = 2 * pad + line * payload.lines.length\nvar bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, width * 2, height * 2, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)\nif (!bitmap) throw new Error('Cannot draw image')\nbitmap.size = $.NSMakeSize(width, height)\n$.NSGraphicsContext.saveGraphicsState\n$.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))\nrgb(payload.background).setFill\n$.NSRectFill($.NSMakeRect(0, 0, width, height))\nvar painted = {}\nvar paintOf = function (g, kern) {\n  var key = [g.color, g.bold, g.italic, kern].join()\n  if (!painted[key]) {\n    var look = attributes.mutableCopy\n    if (g.color) look.setObjectForKey(rgb(g.color), $.NSForegroundColorAttributeName)\n    if (g.bold || g.italic) look.setObjectForKey(faceOf(g), $.NSFontAttributeName)\n    look.setObjectForKey($(kern), $.NSKernAttributeName)\n    painted[key] = look\n  }\n  return painted[key]\n}\nvar advance = {}\nvar stepOf = function (g, text) {\n  var key = [g.bold, g.italic, text].join()\n  if (advance[key] === undefined) advance[key] = $(text).sizeWithAttributes(paintOf(g, 0)).width\n  return advance[key]\n}\nvar snap = function (v) { return Math.round(v * 2) / 2 }\nvar kindOf = function (g) { return g.fill ? 'fill' : /^[\u2500-\u259f]$/.test(g.text) ? 'box' : /^[!-~]$/.test(g.text) ? 'text' : 'one' }\nvar runsOf = function (glyphs) {\n  var runs = []\n  glyphs.forEach(function (g) {\n    var last = runs[runs.length - 1]\n    var kind = kindOf(g)\n    if (last && (kind === 'box' || kind === 'text') && last.kind === kind && last.at + last.text.length === g.at && last.color + '' === g.color + '' && last.bold === g.bold && last.italic === g.italic) last.text += g.text\n    else runs.push({ at: g.at, text: g.text, color: g.color, bold: g.bold, italic: g.italic, fill: g.fill, kind: kind })\n  })\n  return runs\n}\npayload.lines.forEach(function (glyphs, i) {\n  var bottom = height - pad - (i + 1) * line\n  runsOf(glyphs).forEach(function (g) {\n    var x = pad + g.at * cell\n    if (g.kind === 'fill') {\n      rgb(g.color || payload.foreground).setFill\n      return g.fill.forEach(function (r) {\n        var left = snap(x + r[0] * cell)\n        var low = snap(bottom + (1 - r[3]) * line)\n        $.NSRectFill($.NSMakeRect(left, low, snap(x + r[2] * cell) - left, snap(bottom + (1 - r[1]) * line) - low))\n      })\n    }\n    if (g.kind !== 'box') return $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(x, bottom + baseline, 1e6, 1000), 0, paintOf(g, g.kind === 'text' ? cell - stepOf(g, g.text[0]) : 0))\n    $.NSGraphicsContext.saveGraphicsState\n    $.NSRectClip($.NSMakeRect(x, bottom, cell * g.text.length, line))\n    var fit = $.NSAffineTransform.transform\n    fit.translateXByYBy(x, bottom)\n    fit.scaleXByYBy(cell / block.size.width, line / block.size.height)\n    fit.translateXByYBy(-block.origin.x, -block.origin.y)\n    fit.concat\n    $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(0, 0, 1e6, 1000), 0, paintOf(g, block.size.width - stepOf(g, g.text[0])))\n    $.NSGraphicsContext.restoreGraphicsState\n  })\n})\n$.NSGraphicsContext.restoreGraphicsState\nvar png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)\nif (payload.output) { if (!png.writeToFileAtomically(payload.output, true)) throw new Error('Cannot write image file') }\n";
++const MAC_IMAGE_COPY = MAC_IMAGE_DRAW + "var pasteboard = $.NSPasteboard.generalPasteboard\nif (!png || !pasteboard) throw new Error('macOS clipboard is unavailable to this session')\npasteboard.clearContents\nif (!pasteboard.setDataForType(png, $.NSPasteboardTypePNG)) throw new Error('Cannot write clipboard')\nvar back = pasteboard.dataForType($.NSPasteboardTypePNG)\nif (!back || !back.isEqualToData(png)) throw new Error('Clipboard verification failed')\n";;
 +
 +type PngGlyph = { at: number; text: string; color?: number[]; bold?: boolean; italic?: boolean; fill?: number[][] };
 +
@@ -153,7 +268,7 @@ index 6487c1c..1ca1fcf 100644
 +
 +function rgbFromTheme(token: "text" | "toolPendingBg", fallback: number[]): number[] {
 +	try {
-+		const hex = colorToHex((theme.colors as Record<string, any>)[token]);
++		const hex = colorToHex((theme.colors as Record<string, unknown>)[token] as never);
 +		const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
 +		if (m) return [parseInt(m[1]!, 16), parseInt(m[2]!, 16), parseInt(m[3]!, 16)];
 +	} catch {}
@@ -167,20 +282,63 @@ index 6487c1c..1ca1fcf 100644
 +	}).join("");
 +}
 +
-+function copyPngImage(url: string, done: (ok: boolean) => void, outputPath?: string): void {
++/** Stable on-disk PNG path for a pi-png payload URL, inside the worktree so Orca pairs/mirrors it. */
++export function artPngFilePath(url: string): string {
++	const hash = createHash("sha1").update(url).digest("hex").slice(0, 10);
++	return join(orcaRepoRoot(), ".prismantis-pi", `art-${hash}.png`);
++}
++
++/** `file://...#L1` URL: Orca opens the PNG tab on desktop and mobile previews it from the worktree path (no desktop focus steal). */
++export function artPngFileUrl(url: string): string {
++	const filePath = artPngFilePath(url);
++	return `file://${encodeURI(filePath)}#L1`;
++}
++
++const queued = new Set<string>();
++let running = 0;
++const waiting: string[] = [];
++
++function drain() {
++	if (running >= 2) return;
++	const next = waiting.shift();
++	if (!next) return;
++	running += 1;
++	exportArtPng(next, artPngFilePath(next), () => {
++		running -= 1;
++		drain();
++	}, { fileOnly: true });
++}
++
++/** Render the art to a PNG file in the background so a tapped file:// link finds it ready. */
++export function prefetchArtPng(url: string): void {
++	if (process.platform !== "darwin" || !isOrcaSession() || queued.has(url)) return;
++	queued.add(url);
++	if (existsSync(artPngFilePath(url))) return;
++	try { mkdirSync(join(orcaRepoRoot(), ".prismantis-pi"), { recursive: true }); } catch {}
++	waiting.push(url);
++	drain();
++}
++
++export function exportArtPng(
++	url: string,
++	outputPath: string | undefined,
++	done: (ok: boolean) => void,
++	options: { fileOnly?: boolean } = {},
++): void {
 +	if (process.platform !== "darwin") { done(false); return; }
 +	let payload: { lines?: unknown; columns?: unknown; foreground?: number[]; background?: number[]; output?: string };
 +	try {
 +		payload = JSON.parse(Buffer.from(url.slice(url.indexOf(":") + 1), "base64url").toString("utf8"));
 +	} catch { done(false); return; }
 +	if (outputPath) payload.output = outputPath;
++	if (options.fileOnly && !payload.output) { done(false); return; }
 +	const rows = Array.isArray(payload.lines) ? payload.lines.filter((line): line is string => typeof line === "string") : [];
 +	const columns = Number.isFinite(payload.columns) ? Number(payload.columns) : Math.max(0, ...rows.map((line) => visibleWidth(line)));
 +	const foreground = Array.isArray(payload.foreground) ? payload.foreground : rgbFromTheme("text", [220, 220, 230]);
 +	const background = Array.isArray(payload.background) ? payload.background : rgbFromTheme("toolPendingBg", [24, 24, 37]);
 +	const lines = rows.map((line) => pngAnsiGlyphs(line));
 +	const json = JSON.stringify({ lines, columns, foreground, background, output: payload.output });
-+	const script = `var payload = ${pngAsciiJson(json)}\n${MAC_IMAGE_COPY}`;
++	const script = `var payload = ${pngAsciiJson(json)}\n${options.fileOnly ? MAC_IMAGE_DRAW : MAC_IMAGE_COPY}`;
 +	let settled = false;
 +	const finish = (ok: boolean) => { if (settled) return; settled = true; done(ok); };
 +	const child = spawn("/usr/bin/osascript", ["-l", "JavaScript"], { stdio: ["pipe", "ignore", "ignore"] });
@@ -190,69 +348,8 @@ index 6487c1c..1ca1fcf 100644
 +	child.stdin.on("error", () => {});
 +	child.stdin.end(script);
 +}
-+
- export interface InteractiveTuiOptions {
- 	readonly tuiMode: "regular" | "fullscreen";
- 	readonly showHardwareCursor: boolean;
-@@ -23,7 +129,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
- 	const terminal = options.terminal ?? new ProcessTerminal();
- 	if (options.tuiMode === "fullscreen") {
- 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
--		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
-+		let screen: TuiAltScreen | undefined;
-+		screen = new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
- 			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
- 			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
- 			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-@@ -32,7 +139,37 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
- 				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
- 				return theme.bg("selectedBg", theme.fg("text", label));
- 			},
--			openUrl: openBrowser,
-+			openUrl: (url) => {
-+				if (url.startsWith("pi-png-open:")) {
-+					const absPath = resolve(process.cwd(), ".prismantis-pi", "prismantis-pi.png");
-+					try { mkdirSync(dirname(absPath), { recursive: true }); } catch {}
-+					copyPngImage(url, (ok) => {
-+						if (!ok) { screen?.flash("Open failed"); return; }
-+						const orca = process.env.ORCA_CLI_COMMAND || (process.env.ORCA_CLI_BIN_DIR ? join(process.env.ORCA_CLI_BIN_DIR, "orca") : "orca");
-+						const child = spawn(orca, ["file", "open", absPath, "--focus", "--json"], { stdio: "ignore" });
-+						child.on("error", () => screen?.flash("Open failed"));
-+						child.on("exit", (code) => screen?.flash(code === 0 ? "Opened in Orca" : "Open failed"));
-+					}, absPath);
-+					return;
-+				}
-+				if (url.startsWith("pi-png:")) {
-+					copyPngImage(url, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
-+					return;
-+				}
-+				if (url.startsWith("pi-copy:")) {
-+					try {
-+						const text = Buffer.from(url.slice("pi-copy:".length), "base64url").toString("utf8");
-+						void copyToClipboard(text).then(
-+							() => screen?.flash("Copied!"),
-+							() => screen?.flash("Copy failed"),
-+						);
-+					} catch {
-+						screen?.flash("Copy failed");
-+					}
-+					return;
-+				}
-+				openBrowser(url);
-+			},
- 			onRightClickPaste: options.onRightClickPaste,
- 			copyOnSelect: options.fullscreenCopyOnSelect,
- 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
-@@ -45,6 +182,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
- 				}
- 			},
- 		});
-+		return screen;
- 	}
- 	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
- }
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index 62d9a3c..e94b2cd 100644
+index 62d9a3c..b4b0ab7 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
 @@ -3,10 +3,49 @@ import markedCjkFriendly from "marked-cjk-friendly";
@@ -306,7 +403,51 @@ index 62d9a3c..e94b2cd 100644
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -747,7 +786,7 @@ export class Markdown implements Component {
+@@ -361,6 +400,14 @@ export interface MarkdownTheme {
+ 	highlightCode?: (code: string, lang?: string) => string[];
+ 	/** Prefix applied to each rendered code block line (default: "  ") */
+ 	codeBlockIndent?: string;
++	/**
++	 * Art PNG bridge (Orca/patched pi): turns a `pi-png:` payload URL into a file URL the
++	 * terminal can open cross-platform, and prefetches the PNG so that file exists.
++	 */
++	artPng?: {
++		fileUrl: (payloadUrl: string) => string | undefined;
++		prefetch: (payloadUrl: string) => void;
++	};
+ }
+ 
+ export interface MarkdownOptions {
+@@ -459,7 +506,7 @@ export class Markdown implements Component {
+ 
+ 		// Calculate available width for content (subtract horizontal padding)
+ 		const contentWidth = Math.max(1, width - this.paddingX * 2);
+-		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
++		let text = this.options.transform?.(this.text, contentWidth) ?? this.text;
+ 
+ 		// Don't render anything if there's no actual text
+ 		if (!text || text.trim() === "") {
+@@ -472,6 +519,19 @@ export class Markdown implements Component {
+ 			return result;
+ 		}
+ 
++		if (this.theme.artPng) {
++			// Orca/patched pi: open buttons carry the payload as `pi-png-open:<payload>`.
++			// Rewrite them to a worktree `file://...#L1` link so paired/mobile clients
++			// preview the PNG locally instead of opening it on the host.
++			text = text.replace(/\x1b\]8;;pi-png-open:([A-Za-z0-9_-]+)\x07/g, (whole, payload: string) => {
++				const fileUrl = this.theme.artPng?.fileUrl(`pi-png:${payload}`);
++				if (!fileUrl) return whole;
++				this.theme.artPng?.prefetch(`pi-png:${payload}`);
++				return `\x1b]8;;${fileUrl}\x07`;
++			});
++			for (const match of text.matchAll(/pi-png:[A-Za-z0-9_-]+/g)) this.theme.artPng.prefetch(match[0]);
++		}
++
+ 		// Replace tabs with 3 spaces for consistent rendering
+ 		const normalizedText = text.replace(/\t/g, "   ");
+ 
+@@ -747,7 +807,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
@@ -315,7 +456,7 @@ index 62d9a3c..e94b2cd 100644
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -930,7 +969,7 @@ export class Markdown implements Component {
+@@ -930,7 +990,7 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const styledLink = this.theme.link(this.theme.underline(linkText));
@@ -324,7 +465,7 @@ index 62d9a3c..e94b2cd 100644
  						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
  						// so we always show only the link text regardless of whether it matches href.
  						result += hyperlink(styledLink, token.href) + stylePrefix;
-@@ -1199,6 +1238,10 @@ export class Markdown implements Component {
+@@ -1199,6 +1259,10 @@ export class Markdown implements Component {
  			}
  		}
  
@@ -335,7 +476,7 @@ index 62d9a3c..e94b2cd 100644
  		// Render top border
  		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
-@@ -1249,6 +1292,21 @@ export class Markdown implements Component {
+@@ -1249,6 +1313,24 @@ export class Markdown implements Component {
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
@@ -348,9 +489,12 @@ index 62d9a3c..e94b2cd 100644
 +		];
 +		if (process.platform === "darwin") {
 +			const payload = Buffer.from(JSON.stringify({ lines: tableArtLines, columns: tableWidth }), "utf8").toString("base64url");
-+			buttons.push({ label: "▣ png", url: `pi-png:${payload}` });
-+			if (process.env.ORCA_WORKTREE_ID || process.env.ORCA_WORKSPACE_ID || process.env.ORCA_TERMINAL_HANDLE) {
-+				buttons.push({ label: "▣ open", url: `pi-png-open:${payload}` });
++			const payloadUrl = `pi-png:${payload}`;
++			buttons.push({ label: "▣ png", url: payloadUrl });
++			const fileUrl = this.theme.artPng?.fileUrl(payloadUrl);
++			if (fileUrl) {
++				this.theme.artPng?.prefetch(payloadUrl);
++				buttons.push({ label: "▣ open", url: fileUrl });
 +			}
 +		}
 +		lines.splice(tableStart, 0, copyLinksRow(this.theme, buttons, tableWidth));
