@@ -3,6 +3,10 @@ import assert from "node:assert/strict"
 import prismantis from "../extensions/prismantis.ts"
 import { FIGURE_HINT } from "../src/figure.ts"
 
+// Running tests inside a patched pi process inherits PRISMANTIS_PI_PATCHED=1;
+// keep default expectations free of the patched-pi copy button row.
+delete process.env.PRISMANTIS_PI_PATCHED
+
 const makeTheme = (red) => {
   const calls = []
   return {

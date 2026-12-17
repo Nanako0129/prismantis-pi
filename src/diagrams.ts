@@ -641,7 +641,7 @@ export const shortenEdgeLabels = (source: string, max: number): string =>
 export const createDiagramMarkdownTransformer =
   (getTheme: () => DiagramTheme | undefined): MarkdownTransformer =>
   (markdown, context) => {
-    if (!DIAGRAM_SURFACES.has(context.messageType) || context.isStreaming) return markdown
+    if (!DIAGRAM_SURFACES.has(context.messageType)) return markdown
     if (!/mermaid/i.test(markdown)) return markdown
     const theme = getTheme()
     if (!theme) return markdown
@@ -686,13 +686,17 @@ export const createDiagramMarkdownTransformer =
         break
       }
       if (!chosen) {
-        const kind = unsupportedKind(source)
-        const warning = kind
-          ? `${kind} diagrams draw as source for now`
-          : narrowest === Infinity
-            ? "diagram failed to render"
-            : `diagram is ${narrowest} cols, ${columns - 2} fit`
-        out.push(withWarning(raw, theme, warning, indent))
+        if (context.isStreaming) {
+          out.push(raw)
+        } else {
+          const kind = unsupportedKind(source)
+          const warning = kind
+            ? `${kind} diagrams draw as source for now`
+            : narrowest === Infinity
+              ? "diagram failed to render"
+              : `diagram is ${narrowest} cols, ${columns - 2} fit`
+          out.push(withWarning(raw, theme, warning, indent))
+        }
       } else {
         out.push(renderRows(chosen, source, theme, indent))
       }
@@ -733,7 +737,7 @@ const renderAlert = (level: AlertLevel, title: string, body: string[], theme: Di
 export const createAlertMarkdownTransformer =
   (getTheme: () => DiagramTheme | undefined): MarkdownTransformer =>
   (markdown, context) => {
-    if (!DIAGRAM_SURFACES.has(context.messageType) || context.isStreaming) return markdown
+    if (!DIAGRAM_SURFACES.has(context.messageType)) return markdown
     if (!markdown.includes("[!")) return markdown
     const theme = getTheme()
     if (!theme) return markdown

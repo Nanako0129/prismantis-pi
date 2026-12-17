@@ -73,10 +73,20 @@ index e41f847..5b759af 100644
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..37b410c 100644
+index 6487c1c..2c5b9b2 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-@@ -32,7 +32,18 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -23,7 +23,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 	const terminal = options.terminal ?? new ProcessTerminal();
+ 	if (options.tuiMode === "fullscreen") {
+ 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
+-		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
++		let screen: TuiAltScreen | undefined;
++		screen = new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {
+ 			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
+ 			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
+ 			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
+@@ -32,7 +33,21 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
  				return theme.bg("selectedBg", theme.fg("text", label));
  			},
@@ -85,9 +95,12 @@ index 6487c1c..37b410c 100644
 +				if (url.startsWith("pi-copy:")) {
 +					try {
 +						const text = Buffer.from(url.slice("pi-copy:".length), "base64url").toString("utf8");
-+						void copyToClipboard(text).catch(() => {});
++						void copyToClipboard(text).then(
++							() => screen?.flash("Copied!"),
++							() => screen?.flash("Copy failed"),
++						);
 +					} catch {
-+						// Malformed copy payload: ignore.
++						screen?.flash("Copy failed");
 +					}
 +					return;
 +				}
@@ -96,6 +109,14 @@ index 6487c1c..37b410c 100644
  			onRightClickPaste: options.onRightClickPaste,
  			copyOnSelect: options.fullscreenCopyOnSelect,
  			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
+@@ -45,6 +60,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+ 				}
+ 			},
+ 		});
++		return screen;
+ 	}
+ 	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
+ }
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
 index 62d9a3c..6d30f58 100644
 --- a/packages/tui/src/components/markdown.ts

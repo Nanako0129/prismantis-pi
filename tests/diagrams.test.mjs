@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { width } from "../src/layout.ts"
 import {
+
   ALERT_TOKENS,
   DIAGRAM_PALETTE,
   DIAGRAM_TOKENS,
@@ -10,6 +11,10 @@ import {
   mermaidText,
   shortenEdgeLabels,
 } from "../src/diagrams.ts"
+
+// Running tests inside a patched pi process inherits PRISMANTIS_PI_PATCHED=1;
+// keep default expectations free of the patched-pi copy button row.
+delete process.env.PRISMANTIS_PI_PATCHED
 
 const SGR = {
   mdLink: "\x1b[36m",
@@ -371,10 +376,13 @@ test("transformer leaves an unclosed mermaid fence unchanged", () => {
   assert.deepEqual(theme.calls, [])
 })
 
-test("transformer skips streaming, other message types and an unset theme", () => {
+test("transformer renders while streaming, skips other message types and an unset theme", () => {
   const markdown = "```mermaid\ngraph LR\n  A --> B\n```\n"
+  {
+    const streamingTheme = makeTheme()
+    assert.notEqual(createDiagramMarkdownTransformer(() => streamingTheme)(markdown, context({ isStreaming: true })), markdown)
+  }
   for (const ctx of [
-    context({ isStreaming: true }),
     context({ messageType: "assistant-thinking" }),
     context({ messageType: "custom" }),
     context({ messageType: "tool" }),
@@ -525,6 +533,6 @@ test("alerts keep custom titles, skip nested quotes and leave non-alert markdown
   }
   assert.equal(createAlertMarkdownTransformer(() => undefined)("> [!NOTE]\n> x\n", context()), "> [!NOTE]\n> x\n")
   const raw = "> [!NOTE]\n> x\n"
-  assert.equal(transform(raw, context({ isStreaming: true })), raw)
+  assert.notEqual(transform(raw, context({ isStreaming: true })), raw)
   assert.equal(transform(raw, context({ messageType: "assistant-thinking" })), raw)
 })

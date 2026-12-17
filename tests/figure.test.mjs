@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { cells, graphemes, width } from "../src/layout.ts"
 import {
+
   FIGURE_GLYPHS,
   FIGURE_HINT,
   FIGURE_MAX_COLUMNS,
@@ -16,6 +17,10 @@ import {
   figureText,
   reframe,
 } from "../src/figure.ts"
+
+// Running tests inside a patched pi process inherits PRISMANTIS_PI_PATCHED=1;
+// keep default expectations free of the patched-pi copy button row.
+delete process.env.PRISMANTIS_PI_PATCHED
 
 const SGR = {
   mdLink: "\x1b[36m",
@@ -290,10 +295,13 @@ test("transformer leaves an unclosed figure fence unchanged", () => {
   assert.deepEqual(theme.calls, [])
 })
 
-test("transformer skips streaming, other surfaces and an unset theme", () => {
+test("transformer renders while streaming (markdown transform cache must not keep builtin art), skips other surfaces and an unset theme", () => {
   const markdown = "```figure\n{ok:done}\n```\n"
+  {
+    const streamingTheme = makeTheme()
+    assert.notEqual(createFigureMarkdownTransformer(() => streamingTheme)(markdown, context({ isStreaming: true })), markdown)
+  }
   for (const ctx of [
-    context({ isStreaming: true }),
     context({ messageType: "assistant-thinking" }),
     context({ messageType: "custom" }),
     context({ messageType: "changelog" }),

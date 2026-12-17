@@ -391,7 +391,7 @@ const withWarning = (raw: string, theme: FigureTheme, warning: string, indent = 
 export const createFigureMarkdownTransformer =
   (getTheme: () => FigureTheme | undefined): MarkdownTransformer =>
   (markdown, context) => {
-    if (!FIGURE_SURFACES.has(context.messageType) || context.isStreaming) return markdown
+    if (!FIGURE_SURFACES.has(context.messageType)) return markdown
     if (!/figure/i.test(markdown)) return markdown
     const theme = getTheme()
     if (!theme) return markdown
