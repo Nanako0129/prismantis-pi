@@ -24,7 +24,7 @@ index dbd72f5..2318b8b 100644
  	}
  
 diff --git a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
-index 5e3f660..19cb5f0 100644
+index 5e3f660..8e0159f 100644
 --- a/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/assistant-message.ts
 @@ -161,15 +161,22 @@ export class AssistantMessageComponent extends Container {
@@ -59,20 +59,6 @@ index 5e3f660..19cb5f0 100644
  					),
  				);
  			} else if (content.type === "thinking") {
-@@ -206,11 +213,12 @@ export class AssistantMessageComponent extends Container {
- 								new Markdown(
- 									thinking,
- 									this.outputPad,
--									0,
-+									1,
- 									this.markdownTheme,
- 									{
- 										color: (text: string) => theme.fg("thinkingText", text),
- 										italic: true,
-+										bgColor: (text: string) => theme.bg("toolPendingBg", text),
- 									},
- 									{
- 										transform: createMarkdownTransform(
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 index e41f847..5b759af 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
