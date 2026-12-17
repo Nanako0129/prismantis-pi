@@ -21,6 +21,9 @@ function locatePatchedTui() {
 const tuiEntry = locatePatchedTui();
 let Markdown;
 let stripTerminalSequences;
+let FramedBox;
+let BarBox;
+let ClassicToolShell;
 if (tuiEntry) {
   const mod = await import(pathToFileURL(tuiEntry).href);
   const helpers = await import(pathToFileURL(join(dirname(tuiEntry), "components", "prismantis-markdown.js")).href).catch(
@@ -29,6 +32,13 @@ if (tuiEntry) {
   if (helpers && mod.Markdown) {
     Markdown = mod.Markdown;
     stripTerminalSequences = mod.stripTerminalSequences;
+  }
+  const framedBoxPath = join(dirname(dirname(dirname(tuiEntry))), "coding-agent/dist/modes/interactive/components/framed-box.js");
+  if (existsSync(framedBoxPath)) {
+    const fb = await import(pathToFileURL(framedBoxPath).href);
+    FramedBox = fb.FramedBox;
+    BarBox = fb.BarBox;
+    ClassicToolShell = fb.ClassicToolShell;
   }
 }
 
@@ -177,4 +187,49 @@ test("tables use double-line header rule, alignment, <br> breaks, rich HTML, fen
   const artMatch = /pi-copy:([A-Za-z0-9_-]+)/g;
   const payloads = [...btnLine.matchAll(artMatch)].map((m) => Buffer.from(m[1], "base64url").toString("utf8"));
   assert.ok(payloads.some((p) => p.startsWith("```\n┌") && p.endsWith("\n```")));
+});
+
+test("FramedBox, BarBox, and ClassicToolShell wrap content and forward mouse coordinates", { skip: !FramedBox }, () => {
+  const clicks = [];
+  const child = (text, tagName) => ({
+    invalidate() {},
+    render(width) {
+      return [`${text}(w=${width})`];
+    },
+    handleMouse(ev) {
+      clicks.push({ tagName, x: ev.x, y: ev.y, width: ev.width, height: ev.height });
+      return { handled: true, target: this };
+    },
+  });
+
+  const framed = new FramedBox(child("hello", "framed"), (s) => `[B]${s}[/B]`, 1);
+  const fl = framed.render(20);
+  assert.equal(fl.length, 3);
+  assert.ok(fl[0].includes("╭──────────────────╮"));
+  assert.ok(fl[1].includes("hello(w=16)"));
+  assert.ok(fl[2].includes("╰──────────────────╯"));
+  assert.equal(framed.handleMouse({ type: "click", button: "left", x: 5, y: 0, width: 20, height: 3 }), undefined);
+  assert.ok(framed.handleMouse({ type: "click", button: "left", x: 5, y: 1, width: 20, height: 3 })?.handled);
+  assert.deepEqual(clicks.at(-1), { tagName: "framed", x: 3, y: 0, width: 16, height: 1 });
+
+  const bar = new BarBox(child("cmd", "bar"), (s) => s);
+  const bl = bar.render(20);
+  assert.equal(bl.length, 1);
+  assert.ok(bl[0].startsWith("▌ cmd(w=18)"));
+  assert.ok(bar.handleMouse({ type: "click", button: "left", x: 4, y: 0, width: 20, height: 1 })?.handled);
+  assert.deepEqual(clicks.at(-1), { tagName: "bar", x: 2, y: 0, width: 18, height: 1 });
+
+  const container = {
+    children: [child("bash ls", "call"), child("file.ts", "res")],
+    invalidate() {},
+  };
+  const classic = new ClassicToolShell(container, () => "●", (s) => s);
+  const cl = classic.render(20);
+  assert.equal(cl.length, 2);
+  assert.ok(cl[0].startsWith("● bash ls(w=18)"));
+  assert.ok(cl[1].startsWith("  ⎿  file.ts(w=15)"));
+  classic.handleMouse({ type: "click", button: "left", x: 4, y: 0, width: 20, height: 2 });
+  assert.deepEqual(clicks.at(-1), { tagName: "call", x: 2, y: 0, width: 18, height: 1 });
+  classic.handleMouse({ type: "click", button: "left", x: 8, y: 1, width: 20, height: 2 });
+  assert.deepEqual(clicks.at(-1), { tagName: "res", x: 3, y: 0, width: 15, height: 1 });
 });

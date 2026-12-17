@@ -198,6 +198,106 @@ try {
     }
     stopPi();
   }
+
+  // 4. ToolUse styles: bar (default), classic (dot + tree), framed (box), card (solid bg).
+  if (patchedPi && existsSync(join(themesDir, "morning-haze.json"))) {
+    const toolSessionPath = join(work, "tool-session.jsonl");
+    const toolRecords = [
+      { type: "session", version: 3, id: "22222222-2222-3333-4444-555555555555", timestamp: new Date(now).toISOString(), cwd: work },
+      { type: "message", id: "tu1", parentId: null, timestamp: new Date(now).toISOString(), message: { role: "user", content: "run check", timestamp: now } },
+      {
+        type: "message",
+        id: "ta1",
+        parentId: "tu1",
+        timestamp: new Date(now + 100).toISOString(),
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "echo ok --verbose" } },
+          ],
+          api: "anthropic-messages",
+          provider: "bazaarlink",
+          model: "x",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "toolUse",
+          timestamp: now + 100,
+        },
+      },
+      {
+        type: "message",
+        id: "tr1",
+        parentId: "ta1",
+        timestamp: new Date(now + 200).toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: "tc1",
+          toolName: "bash",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: now + 200,
+        },
+      },
+      {
+        type: "message",
+        id: "ta2",
+        parentId: "tr1",
+        timestamp: new Date(now + 300).toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Done." }],
+          api: "anthropic-messages",
+          provider: "bazaarlink",
+          model: "x",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: "stop",
+          timestamp: now + 300,
+        },
+      },
+    ];
+    writeFileSync(toolSessionPath, toolRecords.map((o) => JSON.stringify(o)).join("\n") + "\n");
+
+    const runToolStyle = async (styleName, settingsObj) => {
+      const dir = join(work, `agent-tool-${styleName}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "settings.json"), JSON.stringify(settingsObj));
+      try { tmux(["kill-session", "-t", sessionName]); } catch {}
+      tmux([
+        "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "40",
+        `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${dir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${toolSessionPath}`,
+      ]);
+      const res = await capture();
+      stopPi();
+      return res;
+    };
+
+    const barOut = await runToolStyle("bar-default", { messageStyle: "framed" });
+    if (!barOut.plain.includes("▌ $ echo ok --verbose") || barOut.ansi.includes("48;2;55;62;74")) {
+      fail("toolStyle bar", "expected ▌ status bar with no background fill");
+    } else {
+      pass("toolStyle bar", "default bar renders ▌ left accent with shell highlighting and no bg fill");
+    }
+
+    const classicOut = await runToolStyle("classic", { messageStyle: "framed", toolStyle: "classic" });
+    if (!classicOut.plain.includes("● $ echo ok --verbose") || !classicOut.plain.includes("  ⎿  ok") || classicOut.ansi.includes("48;2;55;62;74")) {
+      fail("toolStyle classic", "expected ● dot + ⎿ branch output with no background fill");
+    } else {
+      pass("toolStyle classic", "classic renders ● status dot + ⎿ tree output with no bg fill");
+    }
+
+    const framedToolOut = await runToolStyle("framed", { messageStyle: "framed", toolStyle: "framed" });
+    if (!framedToolOut.plain.includes("│ $ echo ok --verbose") || framedToolOut.ansi.includes("48;2;55;62;74")) {
+      fail("toolStyle framed", "expected rounded frame │ around tool execution with no bg fill");
+    } else {
+      pass("toolStyle framed", "framed renders rounded box around tool execution with no bg fill");
+    }
+
+    const cardToolOut = await runToolStyle("card", { messageStyle: "framed", toolStyle: "card" });
+    if (!cardToolOut.ansi.includes("48;2;55;62;74")) {
+      fail("toolStyle card", "expected toolSuccessBg (48;2;55;62;74) when toolStyle=card");
+    } else {
+      pass("toolStyle card", "card restores solid background panel");
+    }
+  }
 } finally {
   stopPi();
   if (!process.env.KEEP_E2E) rmSync(work, { recursive: true, force: true });

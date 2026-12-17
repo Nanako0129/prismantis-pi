@@ -38,11 +38,19 @@ Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside t
 
 ![Orca split view with terminal and image viewer](docs/images/06-orca-open-viewer.png)
 
-### Framed message style (`card` vs `framed`)
+### Framed message style (`card` vs `framed`) & tool styles
 
-Switch **Message style** in `/settings` (persisted as `"messageStyle": "framed"` in `~/.pi/agent/settings.json`) to drop background fills on user prompts, assistant replies, and `figure` blocks, drawing rounded frames with dual-tone theme borders instead (`borderAccent` for user prompts, `border` for assistant replies; `thinking` stays unframed without background).
+Switch **Message style** in `/settings` (persisted as `"messageStyle": "framed"` in `~/.pi/agent/settings.json`) to drop background fills on user prompts, assistant replies, custom/summary cards, and `figure` blocks, drawing rounded frames with dual-tone theme borders instead (`borderAccent` for user prompts, `border` for assistant replies; `thinking` stays unframed without background).
+
+Pair it with **Tool style** in `/settings` (`"toolStyle"`, default `"bar"`):
+- `bar` (default) — borderless left status bar `▌` (`borderAccent` while running, `border` on success, `toolDiffRemoved` on error) with shell syntax highlighting
+- `classic` — Claude-style unframed tree (`●` blinking dot while running, `toolDiffAdded`/`toolDiffRemoved` when settled, `  ⎿  ` output branch, and rounded diff frame)
+- `framed` — borderless rounded frame (`dim(border)` / `toolDiffRemoved`)
+- `card` — pi's solid background tool cards
 
 ![Framed message style with borderAccent user frame and border assistant frame](docs/images/07-framed-style.png)
+
+![Borderless tool styles with left status bar and framed replies](docs/images/09-tool-styles.png)
 
 ### Markdown beautification
 
@@ -128,7 +136,8 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 
 `patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
 
-- assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on `figure` blocks)
+- assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on custom/summary cards or `figure` blocks)
+- `/settings` → **Tool style** supports borderless `bar` (default, left status `▌`), `classic` (`●` blinking running dot + `  ⎿  ` tree), `framed`, and `card` tool execution presentations, with shell command/flag highlighting
 - markdown links always emit OSC8 links; code blocks get a `── <lang>` header with `⧉ copy`, line numbers (`>= 10` lines), and shell command/flag coloring; tables get colored double-line (`╞═╪═╡`) headers, column alignment, `<br>` cell breaks, smart Status/Test/Benchmark/Schema coloring, `⧉ md`, fenced `⧉ art`, and rich HTML+TSV `⧉ html`
 - `pi-copy:` and `pi-html:` OSC8 links are handled by pi itself (clicking copies text or rich HTML+TSV to the clipboard)
 - banner headings (`┏━┓` H1 box, `━━━` H2 underline, no `### ` prefix on H3+), `•`/`◦` bullets, `[✓]` task strikethrough + progress bar, and inline number/path/emphasis highlighting
@@ -180,7 +189,7 @@ calico-claude's SessionStart hook. The updater self-heals an official npm overwr
 
 ```bash
 node --test tests/*.test.mjs
-PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 11 checks vs stock 7
+PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 15 checks vs stock 7
 ```
 
 ## Acknowledgements
