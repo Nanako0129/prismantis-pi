@@ -119,7 +119,8 @@ try {
   if (patchedPi) {
     if (!/⧉ copy/.test(first.plain)) fail("copy buttons", "patched pi rendered no ⧉ copy button");
     else if (!first.ansi.includes("pi-copy:")) fail("copy buttons", "OSC8 pi-copy link missing");
-    else pass("copy buttons", "⧉ copy labels with pi-copy OSC8 links rendered");
+    else if (!/⧉ source/.test(first.plain) || !/⧉ art/.test(first.plain)) fail("copy buttons", "diagram/figure source/art copy labels missing");
+    else pass("copy buttons", "⧉ copy labels with pi-copy OSC8 links rendered (source/art variants present)");
     if (!first.ansi.includes("48;2;56;62;74")) fail("assistant reply background", "patched pi assistant background SGR missing");
     else pass("assistant reply background", "toolPendingBg background applied to the assistant reply");
   } else {

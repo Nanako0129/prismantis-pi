@@ -353,21 +353,24 @@ const styledRun = (theme: FigureTheme, run: FigureRun): string => {
 const BG_TOKEN = "toolPendingBg"
 
 // Click-to-copy buttons only exist in patched pi (it understands pi-copy: OSC 8 URLs).
-const copyLink = (theme: FigureTheme, label: string, text: string): string => {
-  const payload = Buffer.from(text, "utf8").toString("base64url")
-  return `\x1b]8;;pi-copy:${payload}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
+const copyLink = (theme: FigureTheme, label: string, text?: string, url?: string): string => {
+  const href = url ?? `pi-copy:${Buffer.from(text ?? "", "utf8").toString("base64url")}`
+  return `\x1b]8;;${href}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
 }
+
+const pngUrl = (lines: readonly string[], columns: number): string =>
+  `pi-png:${Buffer.from(JSON.stringify({ lines, columns }), "utf8").toString("base64url")}`
 
 const copyLinksRow = (
   theme: FigureTheme,
-  parts: readonly { label: string; text: string }[],
+  parts: readonly { label: string; text?: string; url?: string }[],
   artWidth: number,
   indent: string,
 ): string | null => {
   if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
   const plain = parts.map((part) => part.label).join(" ")
   const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
-  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text)).join(" "))}`
+  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text, part.url)).join(" "))}`
 }
 
 const renderRows = (
@@ -377,8 +380,9 @@ const renderRows = (
   cardWidth?: number,
   source = "",
 ): string => {
-  const rendered = rows.map((row) => {
-    const styled = row.map((run) => styledRun(theme, run)).join("")
+  const styledRows = rows.map((row) => row.map((run) => styledRun(theme, run)).join(""))
+  const rendered = rows.map((row, index) => {
+    const styled = styledRows[index]!
     if (!theme.bg) return indent + codeSpan(styled)
     const text = row.map((run) => run.text).join("")
     const room = typeof cardWidth === "number" && Number.isFinite(cardWidth) ? Math.max(0, cardWidth) : 0
@@ -390,15 +394,12 @@ const renderRows = (
   })
   const art = rows.map((row) => row.map((run) => run.text).join("")).join("\n")
   const artWidth = Math.max(0, ...art.split("\n").map(width))
-  const links = copyLinksRow(
-    theme,
-    [
-      { label: "⧉ source", text: source },
-      { label: "⧉ art", text: art },
-    ],
-    artWidth,
-    indent,
-  )
+  const parts: { label: string; text?: string; url?: string }[] = [
+    { label: "⧉ source", text: source },
+    { label: "⧉ art", text: art },
+  ]
+  if (process.platform === "darwin") parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
+  const links = copyLinksRow(theme, parts, artWidth, indent)
   return [...(links ? [links] : []), ...rendered].join("  \n")
 }
 

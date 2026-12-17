@@ -575,36 +575,37 @@ const codeSpan = (line: string): string => {
   return `${fence}${padding}${content}${padding}${fence}`
 }
 
-const copyLink = (theme: DiagramTheme, label: string, text: string): string => {
-  const payload = Buffer.from(text, "utf8").toString("base64url")
-  return `\x1b]8;;pi-copy:${payload}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
+const copyLink = (theme: DiagramTheme, label: string, text?: string, url?: string): string => {
+  const href = url ?? `pi-copy:${Buffer.from(text ?? "", "utf8").toString("base64url")}`
+  return `\x1b]8;;${href}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
 }
+
+const pngUrl = (lines: readonly string[], columns: number): string =>
+  `pi-png:${Buffer.from(JSON.stringify({ lines, columns }), "utf8").toString("base64url")}`
 
 // Right-aligned button row above the art, like prismantis: ⧉ source  ⧉ art.
 const copyLinksRow = (
   theme: DiagramTheme,
-  parts: readonly { label: string; text: string }[],
+  parts: readonly { label: string; text?: string; url?: string }[],
   artWidth: number,
   indent: string,
 ): string | null => {
   if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
   const plain = parts.map((part) => part.label).join(" ")
   const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
-  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text)).join(" "))}`
+  return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text, part.url)).join(" "))}`
 }
 
 const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string): string => {
-  const rows = artRows(art, source, theme).map((row) => `${indent}${codeSpan(row)}`)
+  const styledRows = artRows(art, source, theme)
+  const rows = styledRows.map((row) => `${indent}${codeSpan(row)}`)
   const artWidth = Math.max(0, ...art.text.split("\n").map(width))
-  const links = copyLinksRow(
-    theme,
-    [
-      { label: "⧉ source", text: source },
-      { label: "⧉ art", text: art.text },
-    ],
-    artWidth,
-    indent,
-  )
+  const parts: { label: string; text?: string; url?: string }[] = [
+    { label: "⧉ source", text: source },
+    { label: "⧉ art", text: art.text },
+  ]
+  if (process.platform === "darwin") parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
+  const links = copyLinksRow(theme, parts, artWidth, indent)
   return [...(links ? [links] : []), ...rows].join("  \n") + "\n"
 }
 

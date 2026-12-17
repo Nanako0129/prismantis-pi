@@ -73,10 +73,125 @@ index e41f847..5b759af 100644
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..2c5b9b2 100644
+index 6487c1c..1b7607f 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-@@ -23,7 +23,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -1,10 +1,113 @@
++import { spawn } from "node:child_process";
+ import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
+-import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
++import { colorToHex, ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen, visibleWidth } from "@earendil-works/pi-tui";
+ import { copyToClipboard } from "../../utils/clipboard.ts";
+ import { openBrowser } from "../../utils/open-browser.ts";
+ import { keyDisplayText } from "./components/keybinding-hints.ts";
+ import { theme } from "./theme/theme.ts";
+ 
++
++// ---- pi-png: art -> PNG on the clipboard (macOS, via JXA/CoreText like prismantis) ----
++const MAC_IMAGE_COPY = "\nObjC.import('AppKit')\nvar rgb = function (c) { return $.NSColor.colorWithSRGBRedGreenBlueAlpha(c[0] / 255, c[1] / 255, c[2] / 255, 1) }\nvar font = $.NSFont.fontWithNameSize('Menlo', 14)\nif (!font) font = $.NSFont.monospacedSystemFontOfSizeWeight(14, 0)\nvar faces = {}\nvar faceOf = function (g) {\n  var key = (g.bold ? 'b' : '') + (g.italic ? 'i' : '')\n  if (!faces[key]) {\n    var face = font\n    if (g.bold) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 2)\n    if (g.italic) face = $.NSFontManager.sharedFontManager.convertFontToHaveTrait(face, 1)\n    faces[key] = face\n  }\n  return faces[key]\n}\nvar attributes = $.NSMutableDictionary.dictionary\nattributes.setObjectForKey(font, $.NSFontAttributeName)\nattributes.setObjectForKey(rgb(payload.foreground), $.NSForegroundColorAttributeName)\nvar pad = 16\nvar cell = Math.round($('M').sizeWithAttributes(attributes).width * 2) / 2\nvar line = Math.ceil(font.ascender - font.descender + font.leading)\nvar baseline = (line - font.ascender + font.descender) / 2 - font.descender\nvar block = $('\u2588').boundingRectWithSizeOptionsAttributes($.NSMakeSize(1000, 1000), 8, attributes)\nvar width = 2 * pad + Math.ceil(cell * payload.columns)\nvar height = 2 * pad + line * payload.lines.length\nvar bitmap = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(null, width * 2, height * 2, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)\nif (!bitmap) throw new Error('Cannot draw image')\nbitmap.size = $.NSMakeSize(width, height)\n$.NSGraphicsContext.saveGraphicsState\n$.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap))\nrgb(payload.background).setFill\n$.NSRectFill($.NSMakeRect(0, 0, width, height))\nvar painted = {}\nvar paintOf = function (g, kern) {\n  var key = [g.color, g.bold, g.italic, kern].join()\n  if (!painted[key]) {\n    var look = attributes.mutableCopy\n    if (g.color) look.setObjectForKey(rgb(g.color), $.NSForegroundColorAttributeName)\n    if (g.bold || g.italic) look.setObjectForKey(faceOf(g), $.NSFontAttributeName)\n    look.setObjectForKey($(kern), $.NSKernAttributeName)\n    painted[key] = look\n  }\n  return painted[key]\n}\nvar advance = {}\nvar stepOf = function (g, text) {\n  var key = [g.bold, g.italic, text].join()\n  if (advance[key] === undefined) advance[key] = $(text).sizeWithAttributes(paintOf(g, 0)).width\n  return advance[key]\n}\nvar snap = function (v) { return Math.round(v * 2) / 2 }\nvar kindOf = function (g) { return g.fill ? 'fill' : /^[\u2500-\u259f]$/.test(g.text) ? 'box' : /^[!-~]$/.test(g.text) ? 'text' : 'one' }\nvar runsOf = function (glyphs) {\n  var runs = []\n  glyphs.forEach(function (g) {\n    var last = runs[runs.length - 1]\n    var kind = kindOf(g)\n    if (last && (kind === 'box' || kind === 'text') && last.kind === kind && last.at + last.text.length === g.at && last.color + '' === g.color + '' && last.bold === g.bold && last.italic === g.italic) last.text += g.text\n    else runs.push({ at: g.at, text: g.text, color: g.color, bold: g.bold, italic: g.italic, fill: g.fill, kind: kind })\n  })\n  return runs\n}\npayload.lines.forEach(function (glyphs, i) {\n  var bottom = height - pad - (i + 1) * line\n  runsOf(glyphs).forEach(function (g) {\n    var x = pad + g.at * cell\n    if (g.kind === 'fill') {\n      rgb(g.color || payload.foreground).setFill\n      return g.fill.forEach(function (r) {\n        var left = snap(x + r[0] * cell)\n        var low = snap(bottom + (1 - r[3]) * line)\n        $.NSRectFill($.NSMakeRect(left, low, snap(x + r[2] * cell) - left, snap(bottom + (1 - r[1]) * line) - low))\n      })\n    }\n    if (g.kind !== 'box') return $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(x, bottom + baseline, 1e6, 1000), 0, paintOf(g, g.kind === 'text' ? cell - stepOf(g, g.text[0]) : 0))\n    $.NSGraphicsContext.saveGraphicsState\n    $.NSRectClip($.NSMakeRect(x, bottom, cell * g.text.length, line))\n    var fit = $.NSAffineTransform.transform\n    fit.translateXByYBy(x, bottom)\n    fit.scaleXByYBy(cell / block.size.width, line / block.size.height)\n    fit.translateXByYBy(-block.origin.x, -block.origin.y)\n    fit.concat\n    $(g.text).drawWithRectOptionsAttributes($.NSMakeRect(0, 0, 1e6, 1000), 0, paintOf(g, block.size.width - stepOf(g, g.text[0])))\n    $.NSGraphicsContext.restoreGraphicsState\n  })\n})\n$.NSGraphicsContext.restoreGraphicsState\nvar png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary)\nvar pasteboard = $.NSPasteboard.generalPasteboard\nif (!png || !pasteboard) throw new Error('macOS clipboard is unavailable to this session')\npasteboard.clearContents\nif (!pasteboard.setDataForType(png, $.NSPasteboardTypePNG)) throw new Error('Cannot write clipboard')\nvar back = pasteboard.dataForType($.NSPasteboardTypePNG)\nif (!back || !back.isEqualToData(png)) throw new Error('Clipboard verification failed')\n";
++
++type PngGlyph = { at: number; text: string; color?: number[]; bold?: boolean; italic?: boolean; fill?: number[][] };
++
++const PNG_QUADRANTS = " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█";
++const PNG_QUARTERS = [[0, 0, 0.5, 0.5], [0.5, 0, 1, 0.5], [0, 0.5, 0.5, 1], [0.5, 0.5, 1, 1]];
++
++function pngBlockFill(glyph: string): number[][] | undefined {
++	const quadrant = PNG_QUADRANTS.indexOf(glyph);
++	if (quadrant > 0) return PNG_QUARTERS.filter((_, i) => (quadrant >> i) & 1);
++	const code = glyph.codePointAt(0) ?? 0;
++	if (code > 0x2580 && code < 0x2588) return [[0, (0x2588 - code) / 8, 1, 1]];
++	if (code > 0x2588 && code < 0x2590) return [[0, 0, (0x2590 - code) / 8, 1]];
++	return glyph === "▔" ? [[0, 0, 1, 0.125]] : glyph === "▕" ? [[0.875, 0, 1, 1]] : undefined;
++}
++
++function pngAnsiGlyphs(line: string): PngGlyph[] {
++	const segmenter = new Intl.Segmenter();
++	const glyphs: PngGlyph[] = [];
++	let color: number[] | undefined;
++	let bold = false;
++	let italic = false;
++	let column = 0;
++	const pushText = (text: string) => {
++		for (const { segment } of segmenter.segment(text)) {
++			const w = Math.max(1, visibleWidth(segment));
++			if (segment.trim()) {
++				const glyph: PngGlyph = { at: column, text: segment };
++				if (color) glyph.color = color;
++				if (bold) glyph.bold = true;
++				if (italic) glyph.italic = true;
++				const fill = pngBlockFill(segment);
++				if (fill) glyph.fill = fill;
++				glyphs.push(glyph);
++			}
++			column += w;
++		}
++	};
++	const sgr = /\x1b\[([0-9;]*)m/g;
++	let last = 0;
++	for (const match of line.matchAll(sgr)) {
++		pushText(line.slice(last, match.index));
++		const params = match[1]!.split(";").map(Number);
++		for (let i = 0; i < params.length; i++) {
++			const p = params[i];
++			if (p === 0) { color = undefined; bold = false; italic = false; }
++			else if (p === 1) bold = true;
++			else if (p === 22) bold = false;
++			else if (p === 3) italic = true;
++			else if (p === 23) italic = false;
++			else if (p === 39) color = undefined;
++			else if (p === 38 && params[i + 1] === 2) { color = [params[i + 2] ?? 0, params[i + 3] ?? 0, params[i + 4] ?? 0]; i += 4; }
++			else if (p === 38 && params[i + 1] === 5) i += 2;
++			if (p === 48 && params[i + 1] === 2) i += 4;
++		}
++		last = (match.index ?? 0) + match[0].length;
++	}
++	pushText(line.slice(last));
++	return glyphs;
++}
++
++function rgbFromTheme(token: "text" | "toolPendingBg", fallback: number[]): number[] {
++	try {
++		const hex = colorToHex((theme.colors as Record<string, any>)[token]);
++		const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
++		if (m) return [parseInt(m[1]!, 16), parseInt(m[2]!, 16), parseInt(m[3]!, 16)];
++	} catch {}
++	return fallback;
++}
++
++function pngAsciiJson(json: string): string {
++	return Array.from(json, (ch) => {
++		const code = ch.charCodeAt(0);
++		return code > 0x7e ? `\\u${code.toString(16).padStart(4, "0")}` : ch;
++	}).join("");
++}
++
++function copyPngImage(url: string, done: (ok: boolean) => void): void {
++	if (process.platform !== "darwin") { done(false); return; }
++	let payload: { lines?: unknown; columns?: unknown; foreground?: number[]; background?: number[] };
++	try {
++		payload = JSON.parse(Buffer.from(url.slice("pi-png:".length), "base64url").toString("utf8"));
++	} catch { done(false); return; }
++	const rows = Array.isArray(payload.lines) ? payload.lines.filter((line): line is string => typeof line === "string") : [];
++	const columns = Number.isFinite(payload.columns) ? Number(payload.columns) : Math.max(0, ...rows.map((line) => visibleWidth(line)));
++	const foreground = Array.isArray(payload.foreground) ? payload.foreground : rgbFromTheme("text", [220, 220, 230]);
++	const background = Array.isArray(payload.background) ? payload.background : rgbFromTheme("toolPendingBg", [24, 24, 37]);
++	const lines = rows.map((line) => pngAnsiGlyphs(line));
++	const json = JSON.stringify({ lines, columns, foreground, background });
++	const script = `var payload = ${pngAsciiJson(json)}\n${MAC_IMAGE_COPY}`;
++	let settled = false;
++	const finish = (ok: boolean) => { if (settled) return; settled = true; done(ok); };
++	const child = spawn("/usr/bin/osascript", ["-l", "JavaScript"], { stdio: ["pipe", "ignore", "ignore"] });
++	const timer = setTimeout(() => { try { child.kill(); } catch {} finish(false); }, 20000);
++	child.on("error", () => { clearTimeout(timer); finish(false); });
++	child.on("exit", (code) => { clearTimeout(timer); finish(code === 0); });
++	child.stdin.on("error", () => {});
++	child.stdin.end(script);
++}
++
+ export interface InteractiveTuiOptions {
+ 	readonly tuiMode: "regular" | "fullscreen";
+ 	readonly showHardwareCursor: boolean;
+@@ -23,7 +126,8 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  	const terminal = options.terminal ?? new ProcessTerminal();
  	if (options.tuiMode === "fullscreen") {
  		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
@@ -86,12 +201,16 @@ index 6487c1c..2c5b9b2 100644
  			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
  			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
  			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-@@ -32,7 +33,21 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -32,7 +136,25 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
  				return theme.bg("selectedBg", theme.fg("text", label));
  			},
 -			openUrl: openBrowser,
 +			openUrl: (url) => {
++				if (url.startsWith("pi-png:")) {
++					copyPngImage(url, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
++					return;
++				}
 +				if (url.startsWith("pi-copy:")) {
 +					try {
 +						const text = Buffer.from(url.slice("pi-copy:".length), "base64url").toString("utf8");
@@ -109,7 +228,7 @@ index 6487c1c..2c5b9b2 100644
  			onRightClickPaste: options.onRightClickPaste,
  			copyOnSelect: options.fullscreenCopyOnSelect,
  			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
-@@ -45,6 +60,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -45,6 +167,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				}
  			},
  		});
@@ -118,10 +237,10 @@ index 6487c1c..2c5b9b2 100644
  	return new TuiMainScreen(terminal, options.showHardwareCursor, options.logDirectory);
  }
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index 62d9a3c..54fc34f 100644
+index 62d9a3c..f0c4456 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -3,10 +3,47 @@ import markedCjkFriendly from "marked-cjk-friendly";
+@@ -3,10 +3,49 @@ import markedCjkFriendly from "marked-cjk-friendly";
  import { renderLatex } from "../latex.ts";
  import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
  import type { Component } from "../tui.ts";
@@ -138,11 +257,13 @@ index 62d9a3c..54fc34f 100644
 +	return hyperlink(theme.codeBlockBorder(label), copyUrl(text));
 +}
 +
-+function copyLinks(theme: MarkdownTheme, parts: { label: string; text: string }[]): string {
-+	return parts.map((part) => copyButton(theme, part.text, part.label)).join(" ");
++function copyLinks(theme: MarkdownTheme, parts: { label: string; text?: string; url?: string }[]): string {
++	return parts
++		.map((part) => hyperlink(theme.codeBlockBorder(part.label), part.url ?? copyUrl(part.text ?? "")))
++		.join(" ");
 +}
 +
-+function copyLinksRow(theme: MarkdownTheme, parts: { label: string; text: string }[], width: number): string {
++function copyLinksRow(theme: MarkdownTheme, parts: { label: string; text?: string; url?: string }[], width: number): string {
 +	const plain = parts.map((part) => part.label).join(" ");
 +	const pad = " ".repeat(Math.max(0, width - visibleWidth(plain)));
 +	return pad + copyLinks(theme, parts);
@@ -170,7 +291,7 @@ index 62d9a3c..54fc34f 100644
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -747,7 +784,7 @@ export class Markdown implements Component {
+@@ -747,7 +786,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
@@ -179,7 +300,7 @@ index 62d9a3c..54fc34f 100644
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -930,7 +967,7 @@ export class Markdown implements Component {
+@@ -930,7 +969,7 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const styledLink = this.theme.link(this.theme.underline(linkText));
@@ -188,7 +309,7 @@ index 62d9a3c..54fc34f 100644
  						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
  						// so we always show only the link text regardless of whether it matches href.
  						result += hyperlink(styledLink, token.href) + stylePrefix;
-@@ -1199,6 +1236,10 @@ export class Markdown implements Component {
+@@ -1199,6 +1238,10 @@ export class Markdown implements Component {
  			}
  		}
  
@@ -199,24 +320,22 @@ index 62d9a3c..54fc34f 100644
  		// Render top border
  		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
-@@ -1249,6 +1290,20 @@ export class Markdown implements Component {
+@@ -1249,6 +1292,18 @@ export class Markdown implements Component {
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
  		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
-+		const tableArt = stripTerminalSequences(lines.slice(tableStart).join("\n"));
-+		lines.splice(
-+			tableStart,
-+			0,
-+			copyLinksRow(
-+				this.theme,
-+				[
-+					{ label: "⧉ md", text: token.raw },
-+					{ label: "⧉ art", text: tableArt },
-+					{ label: "⧉ html", text: tableHtml(token) },
-+				],
-+				tableWidth,
-+			),
-+		);
++		const tableArtLines = lines.slice(tableStart);
++		const tableArt = stripTerminalSequences(tableArtLines.join("\n"));
++		const buttons: { label: string; text?: string; url?: string }[] = [
++			{ label: "⧉ md", text: token.raw },
++			{ label: "⧉ art", text: tableArt },
++			{ label: "⧉ html", text: tableHtml(token) },
++		];
++		if (process.platform === "darwin") {
++			const payload = Buffer.from(JSON.stringify({ lines: tableArtLines, columns: tableWidth }), "utf8").toString("base64url");
++			buttons.push({ label: "▣ png", url: `pi-png:${payload}` });
++		}
++		lines.splice(tableStart, 0, copyLinksRow(this.theme, buttons, tableWidth));
  
  		if (nextTokenType && nextTokenType !== "space") {
  			lines.push(""); // Add spacing after table
