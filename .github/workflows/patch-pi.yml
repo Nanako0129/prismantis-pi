@@ -74,7 +74,12 @@ jobs:
 
       - name: Unit tests (package)
         if: steps.tag.outputs.skip != 'true'
-        run: node --test tests/*.test.mjs
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          npm install -g "@earendil-works/pi-coding-agent@${VERSION}" >/dev/null 2>&1
+          node --test tests/*.test.mjs
 
       - name: Build patched pi npm tarball
         if: steps.tag.outputs.skip != 'true'

@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, "..");
-const PRESETS_PATH = resolve(SCRIPT_DIR, "../../prismantis/plugin/hooks/presets.ts");
+const PRESETS_PATH = resolve(SCRIPT_DIR, '../data/presets.ts');
 
 const args = process.argv.slice(2);
 const argOf = (flag, fallback) => {

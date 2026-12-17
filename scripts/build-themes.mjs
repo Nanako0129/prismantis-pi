@@ -2,8 +2,8 @@
  * Build pi theme JSON files from prismantis presets.
  *
  * Usage: node scripts/build-themes.mjs
- * Reads PRESETS / PRESET_BACKGROUNDS / PRESET_NAMES from the read-only upstream
- * checkout at ../../prismantis/plugin/hooks/presets.ts (Node 24 native TS import)
+ * Reads PRESETS / PRESET_BACKGROUNDS / PRESET_NAMES from the vendored data/presets.ts
+ * (copied from upstream prismantis plugin/hooks/presets.ts; Node 24 native TS import)
  * and writes themes/prismantis-<preset>.json for all 17 presets.
  *
  * Token mapping (preset token -> pi token), per docs/DESIGN.md §1:
@@ -54,7 +54,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
-const PRESETS_PATH = resolve(SCRIPT_DIR, '../../prismantis/plugin/hooks/presets.ts')
+const PRESETS_PATH = resolve(SCRIPT_DIR, '../data/presets.ts')
 const THEMES_DIR = join(REPO_ROOT, 'themes')
 const SCHEMA_URL = 'https://pi.dev/schemas/theme.schema.json'
 

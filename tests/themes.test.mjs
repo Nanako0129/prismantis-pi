@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -8,9 +8,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(TEST_DIR, '..')
 const THEMES_DIR = join(REPO_ROOT, 'themes')
-const PI_PKG_DIR =
-  process.env.PI_PKG_DIR ||
-  '/Users/nanako/.nvm/versions/node/v24.21.0/lib/node_modules/@earendil-works/pi-coding-agent'
+function locatePiPackage() {
+  const candidates = []
+  if (process.env.PI_PKG_DIR) candidates.push(process.env.PI_PKG_DIR)
+  candidates.push('/Users/nanako/.nvm/versions/node/v24.21.0/lib/node_modules/@earendil-works/pi-coding-agent')
+  try {
+    const root = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim()
+    candidates.push(join(root, '@earendil-works/pi-coding-agent'))
+  } catch {}
+  return candidates.find((candidate) => existsSync(join(candidate, 'dist/modes/interactive/theme/theme-tokens.js')))
+}
+const PI_PKG_DIR = locatePiPackage()
+if (!PI_PKG_DIR) {
+  throw new Error('pi-coding-agent package not found; set PI_PKG_DIR or install @earendil-works/pi-coding-agent globally')
+}
 const PI_THEME_TOKENS_PATH = join(PI_PKG_DIR, 'dist/modes/interactive/theme/theme-tokens.js')
 const PI_THEME_SCHEMA_JS_PATH = join(PI_PKG_DIR, 'dist/modes/interactive/theme/theme-schema.js')
 const PI_THEME_SCHEMA_JSON_PATH = join(PI_PKG_DIR, 'schemas/theme.schema.json')
