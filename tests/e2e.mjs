@@ -189,6 +189,7 @@ try {
     if (!userTop) fail("framed message style", "missing user rounded frame in borderAccent (#c4b7dc)");
     else if (!assistantTop) fail("framed message style", "missing assistant rounded frame in border (#8191ad)");
     else if (!userLine || !userLine.includes("│")) fail("framed message style", "user message not wrapped in vertical frame");
+    else if (userLine.includes("38;2;233;204;151")) fail("framed message style", "user message in framed mode should match assistant default prose color, not userMessageText");
     else if (framed.ansi.includes("48;2;55;62;74") || framed.ansi.includes("48;2;65;72;85")) {
       fail("framed message style", "unexpected card background SGR present in framed mode");
     } else if (!framed.ansi.includes("pi-copy:")) {

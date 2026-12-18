@@ -1241,7 +1241,7 @@ index f043d08..51c0d5b 100644
  
  	private getTextOutput(): string {
 diff --git a/packages/coding-agent/src/modes/interactive/components/user-message.ts b/packages/coding-agent/src/modes/interactive/components/user-message.ts
-index 6f01f1d..28fe743 100644
+index 6f01f1d..2bda691 100644
 --- a/packages/coding-agent/src/modes/interactive/components/user-message.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/user-message.ts
 @@ -1,6 +1,8 @@
@@ -1277,7 +1277,7 @@ index 6f01f1d..28fe743 100644
  		this.rebuild();
  	}
  
-@@ -42,32 +47,44 @@ export class UserMessageComponent extends Container {
+@@ -42,32 +47,42 @@ export class UserMessageComponent extends Container {
  		this.rebuild();
  	}
  
@@ -1300,9 +1300,7 @@ index 6f01f1d..28fe743 100644
 +			framed ? 0 : 1,
 +			this.markdownTheme,
 +			framed
-+				? {
-+						color: (content: string) => theme.fg("userMessageText", content),
-+					}
++				? undefined
 +				: {
 +						color: (content: string) => theme.fg("userMessageText", content),
 +						bgColor: (content: string) => theme.bg("userMessageBg", content),
