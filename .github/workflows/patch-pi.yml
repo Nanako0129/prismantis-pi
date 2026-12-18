@@ -95,6 +95,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y tmux >/dev/null
           npm install -g --prefix "$PWD/work/prefix" --no-audit --no-fund "work/dist/prismantis-pi-coding-agent-${VERSION}.tgz" >/dev/null
+          PI_PKG_DIR="$PWD/work/prefix/lib/node_modules/@earendil-works/pi-coding-agent" node --test tests/markdown-beautify.test.mjs
           PI_BIN="$PWD/work/prefix/bin/pi" node tests/e2e.mjs
 
       - name: Generate checksums and metadata

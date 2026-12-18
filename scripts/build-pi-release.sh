@@ -64,8 +64,38 @@ else
   npm run build
 fi
 
-echo "==> Packing patched @earendil-works/pi-coding-agent"
-(cd packages/coding-agent && npm pack --pack-destination "$OUT_ABS" >/dev/null)
+echo "==> Bundling patched @earendil-works/pi-tui into standalone @earendil-works/pi-coding-agent staging dir"
+(cd packages/tui && npm pack --pack-destination "$WORK" >/dev/null)
+TUI_TGZ="$(echo "$WORK"/earendil-works-pi-tui-*.tgz)"
+if [[ ! -f "$TUI_TGZ" ]]; then
+  echo "Expected @earendil-works/pi-tui tarball not found under $WORK" >&2
+  exit 1
+fi
+STAGE="$WORK/pack-stage"
+mkdir -p "$STAGE"
+(cd packages/coding-agent && npm pack --pack-destination "$WORK" >/dev/null)
+CODING_TGZ="$(echo "$WORK"/earendil-works-pi-coding-agent-*.tgz)"
+tar -xzf "$CODING_TGZ" --strip-components=1 -C "$STAGE"
+
+TUI_DST="$STAGE/node_modules/@earendil-works/pi-tui"
+mkdir -p "$TUI_DST/node_modules"
+tar -xzf "$TUI_TGZ" --strip-components=1 -C "$TUI_DST"
+for dep in get-east-asian-width marked marked-cjk-friendly; do
+  if [[ -d "$SRC/node_modules/$dep" ]]; then
+    cp -R "$SRC/node_modules/$dep" "$TUI_DST/node_modules/$dep"
+  fi
+done
+node -e '
+  const fs = require("fs");
+  const p = process.argv[1];
+  const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+  const deps = new Set([...(pkg.bundleDependencies || []), "@earendil-works/pi-tui"]);
+  pkg.bundleDependencies = [...deps];
+  fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+' "$STAGE/package.json"
+
+echo "==> Packing patched @earendil-works/pi-coding-agent (with bundled @earendil-works/pi-tui)"
+(cd "$STAGE" && npm pack --pack-destination "$OUT_ABS" >/dev/null)
 TARBALL="$OUT_ABS/earendil-works-pi-coding-agent-${VERSION}.tgz"
 if [[ ! -f "$TARBALL" ]]; then
   echo "Expected tarball not found: $TARBALL" >&2
@@ -83,5 +113,17 @@ if [[ "$GOT" != "${VERSION} (prismantis)" ]]; then
   echo "Version marker mismatch: expected '${VERSION} (prismantis)', got '$GOT'" >&2
   exit 1
 fi
+PKG_DIR="$PREFIX/lib/node_modules/@earendil-works/pi-coding-agent"
+node --input-type=module -e "
+  const tui = await import('$PKG_DIR/node_modules/@earendil-works/pi-tui/dist/index.js');
+  if (typeof tui.highlightShellLine !== 'function') {
+    throw new Error('bundled @earendil-works/pi-tui missing highlightShellLine');
+  }
+  const bash = await import('$PKG_DIR/dist/core/tools/renderers/bash.js');
+  if (typeof bash.createShellRenderers !== 'function') {
+    throw new Error('unbundled bash.js failed to load');
+  }
+"
+echo "    unbundled pi-tui & bash renderer verified"
 
 echo "==> Done: $FINAL"
