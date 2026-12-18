@@ -1,0 +1,756 @@
+import { spawnSync } from "node:child_process"
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { extname, isAbsolute, join, resolve } from "node:path"
+
+export const MAX_INLINE_MEDIA_BYTES = 14 * 1024 * 1024 // ~14 MiB raw (~18.7 MiB base64, safely under 20 MB body cap)
+export const MAX_OPENAI_AUDIO_BYTES = 35 * 1024 * 1024 // ~35 MiB raw (~47 MiB data URL, under 50 MiB OpenAI cap)
+const DEFAULT_FETCH_TIMEOUT_MS = 120_000
+const DEFAULT_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api"
+const OPENAI_AUDIO_MODELS = new Set(["gpt-6.3-astra"])
+const GOOGLE_MODEL_PREFERENCE = ["gemini-4-helium", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
+const OPENAI_NATIVE_AUDIO_MIMES = new Set(["audio/mpeg", "audio/wav", "audio/mp4", "audio/webm", "audio/ogg"])
+
+export type MediaKind = "audio" | "video"
+export type VideoProcessingMode = "auto" | "static" | "agentic"
+export type MediaProviderChoice = "auto" | "google-ai-ultra" | "openai-codex"
+
+export interface MediaInfo {
+  kind: MediaKind
+  mimeType: string
+}
+
+export interface MediaModelRef {
+  id: string
+  provider: string
+  baseUrl?: string
+}
+
+export interface MediaAuthResult {
+  ok?: boolean
+  apiKey?: string
+  headers?: Record<string, string>
+  error?: string
+}
+
+export interface MediaModelRegistry {
+  find(provider: string, id: string): MediaModelRef | undefined
+  getApiKeyAndHeaders(model: MediaModelRef): Promise<MediaAuthResult>
+  hasConfiguredAuth?(model: MediaModelRef): boolean
+}
+
+export interface ReadMediaParams {
+  path: string
+  prompt?: string
+  provider?: MediaProviderChoice
+  model?: string
+  processing?: VideoProcessingMode
+  start?: string
+  end?: string
+}
+
+export interface ReadMediaTarget {
+  provider: "google-ai-ultra" | "openai-codex"
+  model: MediaModelRef
+}
+
+export interface ReadMediaResult {
+  text: string
+  details: {
+    path: string
+    kind: MediaKind
+    mimeType: string
+    provider: "google-ai-ultra" | "openai-codex"
+    model: string
+    originalBytes: number
+    sentBytes: number
+    transcoded: boolean
+    trimmed: boolean
+    processing?: VideoProcessingMode
+    agenticSteps?: number
+    usage?: { input: number; output: number; thought?: number }
+  }
+}
+
+export interface ReadMediaDeps {
+  fetchFn?: typeof fetch
+  hasFfmpeg?: () => boolean
+  runFfmpeg?: (args: readonly string[]) => { ok: boolean; error?: string }
+  readFile?: (filePath: string) => Buffer
+  readHeader?: (filePath: string, length: number) => Buffer
+  statSize?: (filePath: string) => number
+  exists?: (filePath: string) => boolean
+}
+
+const defaultReadHeader = (filePath: string, length: number): Buffer => {
+  const fd = openSync(filePath, "r")
+  try {
+    const buf = Buffer.alloc(length)
+    const bytesRead = readSync(fd, buf, 0, length, 0)
+    return buf.subarray(0, bytesRead)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+const EXT_MIME_MAP: Record<string, MediaInfo> = {
+  ".mp3": { kind: "audio", mimeType: "audio/mpeg" },
+  ".wav": { kind: "audio", mimeType: "audio/wav" },
+  ".m4a": { kind: "audio", mimeType: "audio/mp4" },
+  ".aac": { kind: "audio", mimeType: "audio/aac" },
+  ".ogg": { kind: "audio", mimeType: "audio/ogg" },
+  ".opus": { kind: "audio", mimeType: "audio/opus" },
+  ".flac": { kind: "audio", mimeType: "audio/flac" },
+  ".aiff": { kind: "audio", mimeType: "audio/aiff" },
+  ".aif": { kind: "audio", mimeType: "audio/aiff" },
+  ".mp4": { kind: "video", mimeType: "video/mp4" },
+  ".m4v": { kind: "video", mimeType: "video/mp4" },
+  ".mov": { kind: "video", mimeType: "video/mov" },
+  ".webm": { kind: "video", mimeType: "video/webm" },
+  ".avi": { kind: "video", mimeType: "video/avi" },
+  ".mpeg": { kind: "video", mimeType: "video/mpeg" },
+  ".mpg": { kind: "video", mimeType: "video/mpeg" },
+  ".flv": { kind: "video", mimeType: "video/x-flv" },
+  ".wmv": { kind: "video", mimeType: "video/wmv" },
+  ".3gp": { kind: "video", mimeType: "video/3gpp" },
+  ".mkv": { kind: "video", mimeType: "video/webm" },
+}
+
+const ascii = (buf: Uint8Array, offset: number, text: string): boolean => {
+  if (buf.length < offset + text.length) return false
+  for (let i = 0; i < text.length; i++) {
+    if (buf[offset + i] !== text.charCodeAt(i)) return false
+  }
+  return true
+}
+
+export const detectMediaFromBytes = (header: Uint8Array, filePath = ""): MediaInfo | undefined => {
+  const ext = extname(filePath).toLowerCase()
+  // RIFF containers: WAV or AVI
+  if (header.length >= 12 && ascii(header, 0, "RIFF")) {
+    if (ascii(header, 8, "WAVE")) return { kind: "audio", mimeType: "audio/wav" }
+    if (ascii(header, 8, "AVI ")) return { kind: "video", mimeType: "video/avi" }
+  }
+  if (ascii(header, 0, "fLaC")) return { kind: "audio", mimeType: "audio/flac" }
+  if (ascii(header, 0, "OggS")) return { kind: "audio", mimeType: "audio/ogg" }
+  if (ascii(header, 0, "ID3")) return { kind: "audio", mimeType: "audio/mpeg" }
+  if (header.length >= 2 && header[0] === 0xff && (header[1]! & 0xf0) === 0xf0) {
+    // Distinguish ADTS AAC (layer === 0) vs MP3 frame sync (12-bit ADTS syncword 0xfff).
+    if ((header[1]! & 0x06) === 0x00) return { kind: "audio", mimeType: "audio/aac" }
+    return { kind: "audio", mimeType: "audio/mpeg" }
+  }
+  if (header.length >= 12 && ascii(header, 0, "FORM") && (ascii(header, 8, "AIFF") || ascii(header, 8, "AIFC"))) {
+    return { kind: "audio", mimeType: "audio/aiff" }
+  }
+  if (ascii(header, 0, "FLV")) return { kind: "video", mimeType: "video/x-flv" }
+  // ISO BMFF (ftyp): M4A, MP4, MOV, 3GP
+  if (header.length >= 12 && ascii(header, 4, "ftyp")) {
+    const brand = String.fromCharCode(header[8]!, header[9]!, header[10]!, header[11]!)
+    if (brand === "M4A " || brand === "M4B " || ext === ".m4a") return { kind: "audio", mimeType: "audio/mp4" }
+    if (brand === "qt  " || ext === ".mov") return { kind: "video", mimeType: "video/mov" }
+    if (brand.startsWith("3gp") || ext === ".3gp") return { kind: "video", mimeType: "video/3gpp" }
+    return { kind: "video", mimeType: "video/mp4" }
+  }
+  // EBML (WebM / Matroska)
+  if (header.length >= 4 && header[0] === 0x1a && header[1] === 0x45 && header[2] === 0xdf && header[3] === 0xa3) {
+    if (ext === ".weba") return { kind: "audio", mimeType: "audio/webm" }
+    return { kind: "video", mimeType: "video/webm" }
+  }
+  return EXT_MIME_MAP[ext]
+}
+
+export const resolveMediaPath = (inputPath: string, cwd: string): string => {
+  const trimmed = inputPath.trim()
+  const expanded =
+    trimmed === "~" ? homedir() : trimmed.startsWith("~/") ? join(homedir(), trimmed.slice(2)) : trimmed
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
+}
+
+export const googleMimeType = (mimeType: string): string =>
+  mimeType === "audio/mpeg" ? "audio/mp3" : mimeType
+
+export const openAiMimeType = (mimeType: string): string =>
+  mimeType === "audio/mp3" ? "audio/mpeg" : mimeType
+
+export const isFfmpegAvailable = (): boolean => {
+  const res = spawnSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 4000 })
+  return !res.error && res.status === 0
+}
+
+const defaultRunFfmpeg = (args: readonly string[]): { ok: boolean; error?: string } => {
+  const res = spawnSync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", ...args], {
+    encoding: "utf8",
+    timeout: 120_000,
+  })
+  if (res.error) return { ok: false, error: res.error.message }
+  if (res.status !== 0) return { ok: false, error: (res.stderr || `ffmpeg exited ${res.status}`).trim() }
+  return { ok: true }
+}
+
+const formatMiB = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+
+const extractChatGptAccountId = (authHeader: string): string | undefined => {
+  try {
+    const token = authHeader.replace(/^Bearer\s+/i, "")
+    const parts = token.split(".")
+    if (parts.length !== 3) return undefined
+    const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as {
+      "https://api.openai.com/auth"?: { chatgpt_account_id?: string }
+    }
+    return payload["https://api.openai.com/auth"]?.chatgpt_account_id
+  } catch {
+    return undefined
+  }
+}
+
+const hasAuth = (registry: MediaModelRegistry, model: MediaModelRef): boolean =>
+  typeof registry.hasConfiguredAuth === "function" ? registry.hasConfiguredAuth(model) : true
+
+const resolveGoogleModel = (
+  registry: MediaModelRegistry,
+  preferredId: string | undefined,
+  activeModel: MediaModelRef | undefined,
+): MediaModelRef | undefined => {
+  const candidates: string[] = []
+  if (preferredId) candidates.push(preferredId)
+  else {
+    if (activeModel?.provider === "google-ai-ultra" && activeModel.id.startsWith("gemini-4-")) {
+      candidates.push(activeModel.id)
+    }
+    candidates.push(...GOOGLE_MODEL_PREFERENCE)
+  }
+  for (const id of new Set(candidates)) {
+    const model = registry.find("google-ai-ultra", id)
+    if (model && hasAuth(registry, model)) return model
+  }
+  return undefined
+}
+
+const resolveOpenAiAudioModel = (
+  registry: MediaModelRegistry,
+  preferredId: string | undefined,
+): MediaModelRef | undefined => {
+  const id = preferredId ?? "gpt-6.3-astra"
+  if (!OPENAI_AUDIO_MODELS.has(id)) {
+    throw new Error(
+      `OpenAI audio input is only supported on gpt-6.3-astra (got "${id}"). Use provider="google-ai-ultra" or model="gpt-6.3-astra".`,
+    )
+  }
+  const model = registry.find("openai-codex", id)
+  return model && hasAuth(registry, model) ? model : undefined
+}
+
+export const selectMediaTarget = (
+  registry: MediaModelRegistry,
+  kind: MediaKind,
+  providerChoice: MediaProviderChoice = "auto",
+  preferredModel?: string,
+  activeModel?: MediaModelRef,
+): ReadMediaTarget => {
+  if (providerChoice === "openai-codex") {
+    if (kind === "video") {
+      throw new Error("openai-codex does not support inline video input. Use provider=\"google-ai-ultra\" for video.")
+    }
+    const model = resolveOpenAiAudioModel(registry, preferredModel)
+    if (!model) {
+      throw new Error("No authenticated openai-codex/gpt-6.3-astra model found. Run /login for openai-codex.")
+    }
+    return { provider: "openai-codex", model }
+  }
+
+  if (providerChoice === "google-ai-ultra") {
+    const model = resolveGoogleModel(registry, preferredModel, activeModel)
+    if (!model) {
+      throw new Error(
+        `No authenticated google-ai-ultra model found${preferredModel ? ` for "${preferredModel}"` : ""}. Run /login for google-ai-ultra.`,
+      )
+    }
+    return { provider: "google-ai-ultra", model }
+  }
+
+  // Auto routing
+  const allowOpenAi = !preferredModel || OPENAI_AUDIO_MODELS.has(preferredModel)
+  if (
+    kind === "audio" &&
+    allowOpenAi &&
+    activeModel?.provider === "openai-codex" &&
+    OPENAI_AUDIO_MODELS.has(activeModel.id)
+  ) {
+    const model = resolveOpenAiAudioModel(registry, preferredModel ?? activeModel.id)
+    if (model) return { provider: "openai-codex", model }
+  }
+  const googleModel = resolveGoogleModel(registry, preferredModel, activeModel)
+  if (googleModel) return { provider: "google-ai-ultra", model: googleModel }
+
+  if (kind === "audio" && allowOpenAi) {
+    const openAiModel = resolveOpenAiAudioModel(registry, preferredModel)
+    if (openAiModel) return { provider: "openai-codex", model: openAiModel }
+  }
+  if (preferredModel) {
+    throw new Error(
+      `Requested model "${preferredModel}" is not authenticated or not supported for ${kind} input.`,
+    )
+  }
+  throw new Error(
+    kind === "video"
+      ? "No authenticated google-ai-ultra model available for video input. Run /login for google-ai-ultra."
+      : "No authenticated audio-capable model available (google-ai-ultra Gemini 4 or openai-codex/gpt-6.3-astra).",
+  )
+}
+
+export const buildGoogleRequest = (
+  modelId: string,
+  info: MediaInfo,
+  base64Data: string,
+  prompt: string,
+  processing: VideoProcessingMode = "auto",
+) => ({
+  model: modelId,
+  store: false,
+  stream: true,
+  input: [
+    {
+      type: "user_input",
+      content: [
+        {
+          type: info.kind,
+          data: base64Data,
+          mime_type: googleMimeType(info.mimeType),
+          ...(info.kind === "video" ? { processing } : {}),
+        },
+        { type: "text", text: prompt },
+      ],
+    },
+  ],
+})
+
+export const buildOpenAiAudioRequest = (
+  modelId: string,
+  mimeType: string,
+  base64Data: string,
+  prompt: string,
+) => ({
+  model: modelId,
+  instructions: "Analyze the attached audio carefully and answer the user's request concisely and accurately.",
+  store: false,
+  stream: true,
+  input: [
+    {
+      role: "user",
+      content: [
+        { type: "input_audio", audio_url: `data:${openAiMimeType(mimeType)};base64,${base64Data}` },
+        { type: "input_text", text: prompt },
+      ],
+    },
+  ],
+})
+
+const parseGoogleSse = (bodyText: string) => {
+  let text = ""
+  let status = ""
+  let agenticSteps = 0
+  let sawEvent = false
+  let usage: { input: number; output: number; thought?: number } | undefined
+  for (const line of bodyText.split("\n")) {
+    if (!line.startsWith("data:")) continue
+    const raw = line.slice(5).trim()
+    if (!raw || raw === "[DONE]") continue
+    let evt: {
+      event_type?: string
+      step?: { type?: string }
+      delta?: { type?: string; text?: string }
+      error?: { message?: string }
+      interaction?: {
+        status?: string
+        usage?: { total_input_tokens?: number; total_output_tokens?: number; total_thought_tokens?: number }
+      }
+    }
+    try {
+      evt = JSON.parse(raw)
+    } catch {
+      throw new Error(`Malformed Google Interactions SSE chunk: ${raw.slice(0, 120)}`)
+    }
+    sawEvent = true
+    if (evt.event_type === "step.start" && evt.step?.type === "processing_call") {
+      agenticSteps++
+    } else if (evt.event_type === "step.delta" && evt.delta?.type === "text" && evt.delta.text) {
+      text += evt.delta.text
+    } else if (evt.event_type === "interaction.completed") {
+      status = evt.interaction?.status ?? "completed"
+      const u = evt.interaction?.usage
+      if (u) {
+        usage = {
+          input: u.total_input_tokens ?? 0,
+          output: u.total_output_tokens ?? 0,
+          ...(u.total_thought_tokens !== undefined ? { thought: u.total_thought_tokens } : {}),
+        }
+      }
+    } else if (evt.event_type === "error") {
+      throw new Error(evt.error?.message ?? "Google Interactions stream error")
+    }
+  }
+  if (!sawEvent) {
+    throw new Error(`Unexpected non-SSE Google response: ${bodyText.slice(0, 160).replace(/\s+/g, " ")}`)
+  }
+  if (status && status !== "completed" && status !== "incomplete") {
+    throw new Error(`Google interaction ended with status "${status}"`)
+  }
+  return { text: text.trim(), agenticSteps, usage }
+}
+
+const parseOpenAiSse = (bodyText: string) => {
+  let text = ""
+  let sawEvent = false
+  let usage: { input: number; output: number; thought?: number } | undefined
+  for (const line of bodyText.split("\n")) {
+    if (!line.startsWith("data:")) continue
+    const raw = line.slice(5).trim()
+    if (!raw || raw === "[DONE]") continue
+    let evt: {
+      type?: string
+      delta?: string
+      error?: { message?: string }
+      response?: {
+        status?: string
+        error?: { message?: string }
+        usage?: {
+          input_tokens?: number
+          output_tokens?: number
+          output_tokens_details?: { reasoning_tokens?: number }
+        }
+      }
+    }
+    try {
+      evt = JSON.parse(raw)
+    } catch {
+      throw new Error(`Malformed OpenAI Responses SSE chunk: ${raw.slice(0, 120)}`)
+    }
+    sawEvent = true
+    if (evt.type === "response.output_text.delta" && evt.delta) {
+      text += evt.delta
+    } else if (evt.type === "response.completed") {
+      const u = evt.response?.usage
+      if (u) {
+        usage = {
+          input: u.input_tokens ?? 0,
+          output: u.output_tokens ?? 0,
+          ...(u.output_tokens_details?.reasoning_tokens !== undefined
+            ? { thought: u.output_tokens_details.reasoning_tokens }
+            : {}),
+        }
+      }
+    } else if (evt.type === "error" || evt.type === "response.failed") {
+      throw new Error(evt.error?.message ?? evt.response?.error?.message ?? "OpenAI Responses stream error")
+    }
+  }
+  if (!sawEvent) {
+    throw new Error(`Unexpected non-SSE OpenAI response: ${bodyText.slice(0, 160).replace(/\s+/g, " ")}`)
+  }
+  return { text: text.trim(), usage }
+}
+
+const getAuthHeader = (auth: MediaAuthResult, provider: string): string => {
+  if (auth.ok === false) {
+    throw new Error(auth.error || `Authentication failed for "${provider}".`)
+  }
+  const fromHeaders =
+    auth.headers && Object.entries(auth.headers).find(([k]) => k.toLowerCase() === "authorization")?.[1]
+  if (fromHeaders) return fromHeaders
+  if (auth.apiKey) return `Bearer ${auth.apiKey}`
+  throw new Error(auth.error || `No Authorization credential available for "${provider}".`)
+}
+
+const buildTrimArgs = (start?: string, end?: string): string[] => {
+  const args: string[] = []
+  if (start) args.push("-ss", start)
+  if (end) args.push("-to", end)
+  return args
+}
+
+const prepareMediaPayload = (
+  filePath: string,
+  info: MediaInfo,
+  targetProvider: "google-ai-ultra" | "openai-codex",
+  start: string | undefined,
+  end: string | undefined,
+  deps: Required<Pick<ReadMediaDeps, "hasFfmpeg" | "runFfmpeg" | "readFile" | "statSize">>,
+): { data: Buffer; mimeType: string; sentBytes: number; originalBytes: number; transcoded: boolean; trimmed: boolean } => {
+  const originalBytes = deps.statSize(filePath)
+  const limit = targetProvider === "openai-codex" ? MAX_OPENAI_AUDIO_BYTES : MAX_INLINE_MEDIA_BYTES
+  const needsTrim = Boolean(start || end)
+  const needsOpenAiConvert =
+    targetProvider === "openai-codex" && !OPENAI_NATIVE_AUDIO_MIMES.has(openAiMimeType(info.mimeType))
+  const needsTranscode = originalBytes > limit || needsOpenAiConvert
+
+  if (!needsTrim && !needsTranscode) {
+    const data = deps.readFile(filePath)
+    return { data, mimeType: info.mimeType, sentBytes: data.length, originalBytes, transcoded: false, trimmed: false }
+  }
+
+  if (!deps.hasFfmpeg()) {
+    const reason = needsTrim
+      ? "trimming with start/end"
+      : needsOpenAiConvert
+        ? `converting ${info.mimeType} for OpenAI Responses`
+        : `compressing ${formatMiB(originalBytes)} to fit the ${formatMiB(limit)} inline limit`
+    throw new Error(
+      `ffmpeg is required for ${reason}. Install it (macOS: brew install ffmpeg, or re-run install-prismantis-pi.sh --with-ffmpeg).`,
+    )
+  }
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "prismantis-media-"))
+  try {
+    const trimArgs = buildTrimArgs(start, end)
+    if (info.kind === "audio") {
+      const bitrates = ["32k", "16k"]
+      let lastError = ""
+      for (const bitrate of bitrates) {
+        const outPath = join(tmpDir, `audio-${bitrate}.mp3`)
+        const res = deps.runFfmpeg([
+          ...trimArgs,
+          "-i",
+          filePath,
+          "-vn",
+          "-ac",
+          "1",
+          "-ar",
+          "16000",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          bitrate,
+          outPath,
+        ])
+        if (!res.ok) {
+          lastError = res.error ?? "unknown ffmpeg error"
+          continue
+        }
+        const data = deps.readFile(outPath)
+        if (data.length <= limit) {
+          return {
+            data,
+            mimeType: "audio/mpeg",
+            sentBytes: data.length,
+            originalBytes,
+            transcoded: true,
+            trimmed: needsTrim,
+          }
+        }
+      }
+      throw new Error(
+        lastError
+          ? `ffmpeg audio transcode failed: ${lastError}`
+          : `Audio still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
+      )
+    }
+
+    // Video: try 640px @ 1fps, then 480px @ 0.5fps.
+    const profiles = [
+      { name: "v1", vf: "scale='min(640,iw)':-2,fps=1,format=yuv420p", crf: "32", abr: "32k" },
+      { name: "v2", vf: "scale='min(480,iw)':-2,fps=0.5,format=yuv420p", crf: "36", abr: "24k" },
+    ]
+    let lastError = ""
+    for (const p of profiles) {
+      const outPath = join(tmpDir, `${p.name}.mp4`)
+      const res = deps.runFfmpeg([
+        ...trimArgs,
+        "-i",
+        filePath,
+        "-vf",
+        p.vf,
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        p.crf,
+        "-c:a",
+        "aac",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-b:a",
+        p.abr,
+        "-movflags",
+        "+faststart",
+        outPath,
+      ])
+      if (!res.ok) {
+        lastError = res.error ?? "unknown ffmpeg error"
+        continue
+      }
+      const data = deps.readFile(outPath)
+      if (data.length <= limit) {
+        return {
+          data,
+          mimeType: "video/mp4",
+          sentBytes: data.length,
+          originalBytes,
+          transcoded: true,
+          trimmed: needsTrim,
+        }
+      }
+    }
+    throw new Error(
+      lastError
+        ? `ffmpeg video transcode failed: ${lastError}`
+        : `Video still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
+    )
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+}
+
+export const readMedia = async (
+  params: ReadMediaParams,
+  cwd: string,
+  registry: MediaModelRegistry,
+  activeModel?: MediaModelRef,
+  signal?: AbortSignal,
+  deps: ReadMediaDeps = {},
+): Promise<ReadMediaResult> => {
+  const fetchFn = deps.fetchFn ?? globalThis.fetch
+  const fileOps = {
+    hasFfmpeg: deps.hasFfmpeg ?? isFfmpegAvailable,
+    runFfmpeg: deps.runFfmpeg ?? defaultRunFfmpeg,
+    readFile: deps.readFile ?? ((p: string) => readFileSync(p)),
+    readHeader: deps.readHeader ?? defaultReadHeader,
+    statSize: deps.statSize ?? ((p: string) => statSync(p).size),
+    exists: deps.exists ?? existsSync,
+  }
+
+  const filePath = resolveMediaPath(params.path, cwd)
+  if (!fileOps.exists(filePath)) {
+    throw new Error(`Media file not found: ${filePath}`)
+  }
+  if (!deps.statSize) {
+    const st = statSync(filePath)
+    if (!st.isFile()) throw new Error(`Media path is not a regular file: ${filePath}`)
+    if (st.size === 0) throw new Error(`Media file is empty: ${filePath}`)
+  } else if (fileOps.statSize(filePath) === 0) {
+    throw new Error(`Media file is empty: ${filePath}`)
+  }
+
+  const rawHeader = fileOps.readHeader(filePath, 64)
+  const info = detectMediaFromBytes(rawHeader, filePath)
+  if (!info) {
+    throw new Error(`Unsupported or unrecognized audio/video file: ${filePath}`)
+  }
+
+  const target = selectMediaTarget(registry, info.kind, params.provider ?? "auto", params.model, activeModel)
+  const prepared = prepareMediaPayload(filePath, info, target.provider, params.start, params.end, fileOps)
+  const auth = await registry.getApiKeyAndHeaders(target.model)
+  const authHeader = getAuthHeader(auth, target.provider)
+  const base64Data = prepared.data.toString("base64")
+  const defaultPrompt =
+    info.kind === "video"
+      ? "Describe the key visual events, on-screen text, and any speech/audio in this video with timestamps."
+      : "Transcribe speech if present and describe the key sounds or tone in this audio clip."
+  const prompt = params.prompt?.trim() || defaultPrompt
+  const processing: VideoProcessingMode = params.processing ?? "auto"
+
+  const timeoutController = new AbortController()
+  const timer = setTimeout(() => timeoutController.abort(new Error("read_media request timed out")), DEFAULT_FETCH_TIMEOUT_MS)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutController.signal]) : timeoutController.signal
+
+  try {
+    if (target.provider === "google-ai-ultra") {
+      const baseUrl = (target.model.baseUrl || DEFAULT_GOOGLE_BASE_URL).replace(/\/+$/u, "")
+      const res = await fetchFn(`${baseUrl}/interactions:createPerUserQuota`, {
+        method: "POST",
+        headers: {
+          Authorization: authHeader,
+          Accept: "text/event-stream",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(buildGoogleRequest(target.model.id, { kind: info.kind, mimeType: prepared.mimeType }, base64Data, prompt, processing)),
+        signal: combinedSignal,
+      })
+      const bodyText = await res.text()
+      if (!res.ok) {
+        throw new Error(`google-ai-ultra request failed (HTTP ${res.status}): ${bodyText.slice(0, 400).replace(/\s+/g, " ")}`)
+      }
+      const parsed = parseGoogleSse(bodyText)
+      return {
+        text: parsed.text || "(empty response)",
+        details: {
+          path: filePath,
+          kind: info.kind,
+          mimeType: prepared.mimeType,
+          provider: "google-ai-ultra",
+          model: target.model.id,
+          originalBytes: prepared.originalBytes,
+          sentBytes: prepared.sentBytes,
+          transcoded: prepared.transcoded,
+          trimmed: prepared.trimmed,
+          ...(info.kind === "video" ? { processing } : {}),
+          ...(parsed.agenticSteps > 0 ? { agenticSteps: parsed.agenticSteps } : {}),
+          ...(parsed.usage ? { usage: parsed.usage } : {}),
+        },
+      }
+    }
+
+    const baseUrl = (target.model.baseUrl || DEFAULT_CODEX_BASE_URL).replace(/\/+$/u, "")
+    const accountId = extractChatGptAccountId(authHeader)
+    const res = await fetchFn(`${baseUrl}/codex/responses`, {
+      method: "POST",
+      headers: {
+        Authorization: authHeader,
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+        ...(accountId ? { "chatgpt-account-id": accountId } : {}),
+        "OpenAI-Beta": "responses=experimental",
+        originator: "pi",
+      },
+      body: JSON.stringify(buildOpenAiAudioRequest(target.model.id, prepared.mimeType, base64Data, prompt)),
+      signal: combinedSignal,
+    })
+    const bodyText = await res.text()
+    if (!res.ok) {
+      throw new Error(`openai-codex request failed (HTTP ${res.status}): ${bodyText.slice(0, 400).replace(/\s+/g, " ")}`)
+    }
+    const parsed = parseOpenAiSse(bodyText)
+    return {
+      text: parsed.text || "(empty response)",
+      details: {
+        path: filePath,
+        kind: info.kind,
+        mimeType: openAiMimeType(prepared.mimeType),
+        provider: "openai-codex",
+        model: target.model.id,
+        originalBytes: prepared.originalBytes,
+        sentBytes: prepared.sentBytes,
+        transcoded: prepared.transcoded,
+        trimmed: prepared.trimmed,
+        ...(parsed.usage ? { usage: parsed.usage } : {}),
+      },
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export const READ_MEDIA_PARAMETERS = {
+  type: "object",
+  additionalProperties: false,
+  required: ["path"],
+  properties: {
+    path: { type: "string", description: "Path to a local audio or video file (relative or absolute)." },
+    prompt: { type: "string", description: "Question or instruction for analyzing the media." },
+    provider: {
+      type: "string",
+      enum: ["auto", "google-ai-ultra", "openai-codex"],
+      description: "Target backend. Video uses google-ai-ultra; audio works on google-ai-ultra Gemini 4 and openai-codex/gpt-6.3-astra.",
+    },
+    model: { type: "string", description: "Optional explicit model ID (e.g. gemini-4-helium, gpt-6.3-astra)." },
+    processing: {
+      type: "string",
+      enum: ["auto", "static", "agentic"],
+      description: "Video processing mode on google-ai-ultra (default: auto).",
+    },
+    start: { type: "string", description: "Optional ffmpeg trim start time (e.g. 00:10 or 10.5)." },
+    end: { type: "string", description: "Optional ffmpeg trim end time (e.g. 00:30 or 30)." },
+  },
+} as const

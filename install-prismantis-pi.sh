@@ -9,9 +9,20 @@
 # The patched pi extension (prismantis-pi) calls update.sh --hook from its
 # session_start handler, so pi sessions also trigger a throttled update check.
 #
-# Usage: bash install-prismantis-pi.sh [--uninstall]
+# Usage: bash install-prismantis-pi.sh [--with-ffmpeg | --no-ffmpeg] [--uninstall]
 #
 set -euo pipefail
+
+WITH_FFMPEG="ask"
+UNINSTALL=false
+for arg in "$@"; do
+  case "$arg" in
+    --uninstall) UNINSTALL=true ;;
+    --with-ffmpeg) WITH_FFMPEG="yes" ;;
+    --no-ffmpeg) WITH_FFMPEG="no" ;;
+    *) echo "Unknown option: $arg" >&2; exit 1 ;;
+  esac
+done
 
 REPO="${PRISMANTIS_PI_REPO:-Nanako0129/prismantis-pi}"
 LABEL="com.prismantis-pi.auto-update"
@@ -24,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_UPDATER="${SCRIPT_DIR}/examples/local-auto-update/update.sh"
 LOCAL_PLIST="${SCRIPT_DIR}/examples/local-auto-update/com.prismantis-pi.auto-update.plist"
 
-if [[ "${1:-}" == "--uninstall" ]]; then
+if [[ "$UNINSTALL" == "true" ]]; then
   if [[ "$(uname -s)" == "Darwin" ]]; then
     launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
     rm -f "$PLIST"
@@ -74,8 +85,48 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   launchctl bootstrap "gui/$(id -u)" "$PLIST" </dev/null || { echo "launchctl bootstrap failed" >&2; exit 1; }
 fi
 
+install_optional_ffmpeg() {
+  if command -v ffmpeg >/dev/null 2>&1; then
+    echo "Optional dependency: ffmpeg found ($(command -v ffmpeg))"
+    return 0
+  fi
+  if [[ "$WITH_FFMPEG" == "no" ]]; then
+    echo "Optional dependency: ffmpeg not installed (skipped; read_media still works for files <=14 MiB without trimming)."
+    return 0
+  fi
+  local should_install="$WITH_FFMPEG"
+  if [[ "$should_install" == "ask" ]]; then
+    if [[ -t 0 ]]; then
+      printf "Optional dependency ffmpeg (for read_media trimming & >14 MiB audio/video compression) is not installed. Install now? [y/N] "
+      read -r answer || answer=""
+      case "$answer" in
+        [yY]|[yY][eE][sS]) should_install="yes" ;;
+        *) should_install="no" ;;
+      esac
+    else
+      should_install="no"
+    fi
+  fi
+  if [[ "$should_install" != "yes" ]]; then
+    echo "Optional dependency: ffmpeg not installed. Install later for trimming/>14 MiB media (macOS: brew install ffmpeg; Linux: apt/dnf/pacman install ffmpeg)."
+    return 0
+  fi
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+    brew install ffmpeg || echo "Warning: brew install ffmpeg failed; continuing without ffmpeg." >&2
+  elif command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update && sudo apt-get install -y ffmpeg || echo "Warning: apt-get install ffmpeg failed; continuing without ffmpeg." >&2
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y ffmpeg || echo "Warning: dnf install ffmpeg failed; continuing without ffmpeg." >&2
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --noconfirm ffmpeg || echo "Warning: pacman install ffmpeg failed; continuing without ffmpeg." >&2
+  else
+    echo "Warning: no supported package manager found to install ffmpeg automatically. Install ffmpeg manually if you need >14 MiB compression or trimming." >&2
+  fi
+}
+
 echo "==> Running initial update (--force)"
 /bin/bash "$UPDATER" --force
+install_optional_ffmpeg
 echo "Installed. Updater: $UPDATER"
 echo "Config:  $CONFIG"
 [[ "$(uname -s)" == "Darwin" ]] && echo "LaunchAgent: $PLIST (hourly); log: $LOG"

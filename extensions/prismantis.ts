@@ -7,6 +7,8 @@ import { createFigureMarkdownTransformer, FIGURE_HINT } from "../src/figure.ts"
 import type { FigureTheme } from "../src/figure.ts"
 import { createAlertMarkdownTransformer, createDiagramMarkdownTransformer } from "../src/diagrams.ts"
 import type { DiagramTheme } from "../src/diagrams.ts"
+import { READ_MEDIA_PARAMETERS, readMedia } from "../src/media.ts"
+import type { MediaModelRegistry, ReadMediaParams } from "../src/media.ts"
 
 // Written by install-prismantis-pi.sh; absent on machines that never installed the updater.
 const UPDATE_SCRIPT = join(homedir(), ".pi", "agent", "prismantis-pi-update", "update.sh")
@@ -28,6 +30,10 @@ const helpText = (themes: readonly string[]): string =>
     '  Ask the model for a ```figure block (for example: "draw the deploy timeline as a ```figure").',
     "  Each row renders in color using the role markup {accent:...}, {warn:...}, {ok:...}, {note:...}, {dim:...}, {strong:...}.",
     "  A figure hint is added to the system prompt before each run so the model knows when a picture helps.",
+    "",
+    "Media tool:",
+    "  read_media reads local audio/video via google-ai-ultra (Gemini 4) or audio via openai-codex/gpt-6.3-astra.",
+    "  Large files (>14 MiB) and start/end trims use ffmpeg when installed.",
     "",
     "Themes:",
     ...(themes.length ? [`  Installed: ${themes.join(", ")}`] : []),
@@ -112,6 +118,38 @@ export default function prismantis(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event) => {
     event.systemPromptOptions.sections[FIGURE_HINT_SECTION] = FIGURE_HINT
   })
+
+  if (typeof (pi as { registerTool?: unknown }).registerTool === "function") {
+    pi.registerTool({
+      name: "read_media",
+      label: "read_media",
+      description:
+        "Analyze a local audio or video file. Video uses google-ai-ultra (Gemini 4, supports auto/static/agentic processing). Audio uses google-ai-ultra (Gemini 4) or openai-codex/gpt-6.3-astra. Files exceeding the inline limit or specifying start/end are trimmed/compressed with ffmpeg if installed.",
+      promptSnippet: "Analyze local audio or video files",
+      promptGuidelines: [
+        "Use read_media (not read) for audio and video files (mp3, wav, m4a, ogg, flac, mp4, mov, webm, etc.).",
+      ],
+      parameters: READ_MEDIA_PARAMETERS as never,
+      async execute(_toolCallId, rawParams, signal, _onUpdate, ctx) {
+        const params = rawParams as ReadMediaParams
+        const registry = ctx.modelRegistry as unknown as MediaModelRegistry
+        const result = await readMedia(params, ctx.cwd, registry, ctx.model, signal)
+        const d = result.details
+        const metaParts = [
+          `${d.kind} ${d.mimeType}`,
+          `${d.provider}/${d.model}`,
+          d.transcoded ? `transcoded ${(d.originalBytes / 1024).toFixed(0)}KB→${(d.sentBytes / 1024).toFixed(0)}KB` : `${(d.sentBytes / 1024).toFixed(0)}KB`,
+          ...(d.trimmed ? ["trimmed"] : []),
+          ...(d.processing ? [`processing=${d.processing}`] : []),
+          ...(d.agenticSteps ? [`agentic_steps=${d.agenticSteps}`] : []),
+        ]
+        return {
+          content: [{ type: "text", text: `[read_media: ${metaParts.join(" · ")}]\n\n${result.text}` }],
+          details: d,
+        }
+      },
+    })
+  }
 
   pi.registerCommand("prismantis", {
     description: "Show prismantis help or copy last reply (/prismantis copy [code])",
