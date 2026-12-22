@@ -28,6 +28,8 @@ let BarBox;
 let ClassicToolShell;
 let resolvePayloadLink;
 let artPngPath;
+let ToolExecutionComponent;
+let InteractiveMode;
 if (tuiEntry) {
   const mod = await import(pathToFileURL(tuiEntry).href);
   const helpers = await import(pathToFileURL(join(dirname(tuiEntry), "components", "prismantis-markdown.js")).href).catch(
@@ -50,6 +52,12 @@ if (tuiEntry) {
     FramedBox = fb.FramedBox;
     BarBox = fb.BarBox;
     ClassicToolShell = fb.ClassicToolShell;
+    const themes = await import(pathToFileURL(join(codingDist, "modes/interactive/theme/theme.js")).href);
+    themes.initTheme("dark");
+    ({ ToolExecutionComponent } = await import(
+      pathToFileURL(join(codingDist, "modes/interactive/components/tool-execution.js")).href
+    ));
+    ({ InteractiveMode } = await import(pathToFileURL(join(codingDist, "modes/interactive/interactive-mode.js")).href));
   }
 }
 
@@ -438,4 +446,160 @@ test("pruning keeps art this session uses, and a click renders a missing PNG", o
     out.ok = await new Promise((done) => ensureArtPng(used, done));
     out.rendered = existsSync(used);`);
   assert.deepEqual(out, { used: true, mine: true, count: 201, redrawn: true, ok: true, rendered: true });
+});
+
+test("done tasks and smart table cells keep the links inside them", { skip: !Markdown }, () => {
+  const link = "\x1b]8;;https://example.com/a";
+  const done = renderPlain("- [x] see [the **docs**](https://example.com/a) now\n").raw.join("\n");
+  assert.ok(done.includes(link));
+  assert.ok(done.includes(SGR_MAP.DONE));
+  assert.ok(!done.includes(SGR_MAP.L), "a done task drops link colors");
+
+  const cell = (text) => renderPlain(`| Check | Status |\n|---|---|\n| unit | ${text} |\n`).raw.join("\n");
+  assert.ok(cell("pass").includes(SGR_MAP.OK));
+  assert.ok(cell("**[pass](https://example.com/a)**").includes(link));
+  assert.ok(cell("*`pass`*").includes(SGR_MAP.C));
+});
+
+test("without clicks the pi buttons are gone, but a PNG the terminal can open stays", { skip: !resolvePayloadLink }, () => {
+  const text = "```ts\nfirst()\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+  const clicks = new Markdown(text, 0, 0, makeTheme()).render(60).join("\n");
+  const none = new Markdown(text, 0, 0, { ...makeTheme(), buttons: false }).render(60).join("\n");
+  assert.ok(clicks.includes("pi-copy:"));
+  assert.ok(!none.includes("]8;;pi-") && !none.includes("⧉") && !none.includes("▣"));
+  assert.ok(stripTerminalSequences(none).includes("── ts"));
+  const plainTheme = { ...makeTheme(), prismantis: undefined, buttons: false };
+  assert.ok(!new Markdown(text, 0, 0, plainTheme).render(60).join("\n").includes("⧉"));
+
+  const calls = [];
+  const artPng = { fileUrl: () => "file:///art/one.png#L1", prefetch: (urls) => calls.push(urls) };
+  const b64 = Buffer.from("{}", "utf8").toString("base64url");
+  const m = new Markdown(`\`\x1b]8;;pi-png-open:${b64}\x07open\x1b]8;;\x07\``, 0, 0, { ...makeTheme(), buttons: false, artPng });
+  assert.ok(m.render(60).join("\n").includes("\x1b]8;;file:///art/one.png#L1"));
+  assert.deepEqual(calls.at(-1), [`pi-png:${b64}`]);
+  m.setText("gone");
+  m.render(60);
+  assert.deepEqual(calls.at(-1), []);
+});
+
+test("GitHub alerts keep their Markdown body", { skip: !Markdown }, () => {
+  const md = [
+    "> [!WARNING] Mind the gap",
+    "> Read **this** and [docs](https://example.com/a), see [ref].",
+    ">",
+    "> - one",
+    "> - two",
+    ">",
+    "> ```sh",
+    "> rm -rf build",
+    "> ```",
+    "",
+    "[ref]: https://example.com/ref",
+  ].join("\n");
+  const { raw, plain } = renderPlain(md, 60);
+  assert.equal(plain[0], "▌ WARNING Mind the gap");
+  assert.ok(raw[0].startsWith(SGR_MAP.WARN));
+  assert.ok(!plain.join("\n").includes("[!"));
+  assert.ok(plain.every((line) => line === "" || line.startsWith("▌")));
+  assert.ok(plain.includes("▌ • one"));
+  assert.ok(plain.some((line) => line.startsWith("▌ ── sh")));
+  const all = raw.join("\n");
+  assert.ok(all.includes("\x1b]8;;https://example.com/a") && all.includes("\x1b]8;;https://example.com/ref"));
+  assert.ok(all.includes(SGR_MAP.CMD), "code in an alert is highlighted");
+
+  const titled = renderPlain("> [!NOTE] See [docs](https://example.com/a), `rm`, **now**\n> text\n");
+  assert.deepEqual(titled.plain, ["▌ NOTE See docs, rm, now", "▌ text"]);
+  assert.ok(titled.raw[0].includes("\x1b]8;;https://example.com/a"));
+  assert.deepEqual(renderPlain("> [!NOTE](https://example.com/a)\n").plain, ["│ !NOTE"]);
+  assert.deepEqual(renderPlain("> [!tip]\n>\n> text\n").plain, ["▌ TIP", "▌ text"]);
+  assert.deepEqual(renderPlain("> [!NOTE]\n").plain, ["▌ NOTE"]);
+  assert.deepEqual(renderPlain("> [!OTHER]\n> text\n").plain, ["│ [!OTHER]", "│ text"]);
+  assert.deepEqual(renderPlain("> plain\n").plain, ["│ plain"]);
+});
+
+test("heredoc bodies are plain text, and the shell after them is highlighted again", { skip: !Markdown }, () => {
+  const lines = (body) => renderPlain("```bash\n" + body.join("\n") + "\n```\n").raw.slice(1);
+  const isCommand = (line) => line.includes(SGR_MAP.CMD);
+  const doc = lines(["cat > a.ts <<'EOF'", "const a = 1 --flag", "EOF", "ls -la"]);
+  assert.deepEqual(doc.map(isCommand), [true, false, false, true]);
+  assert.deepEqual(lines(["cat <<-A <<B", "one", "\tA", "two", "B", "ls"]).map(isCommand), [true, false, false, false, false, true]);
+  assert.deepEqual(lines(['git commit -m "$(cat <<\'EOF\'', "fix it", "EOF"]).map(isCommand), [true, false, false]);
+  for (const end of ["END-OF-FILE", "EOF.txt", "E'O'F", "\\EOF", "$'EOF'"]) {
+    const body = [`cat <<${end}`, "one two", end.replace(/[$'\\]/g, ""), "ls"];
+    assert.deepEqual(lines(body).map(isCommand), [true, false, false, true], end);
+  }
+  assert.deepEqual(lines(["x=1; echo $((x+1)); cat <<EOF", "one two", "EOF", "ls"]).map(isCommand), [true, false, false, true]);
+  // The string around the `$(` ends on a line after the heredoc; the next heredoc still counts.
+  const commit = lines(['git commit -m "$(cat <<EOF', "it's done", "EOF", ')"', "cat <<EOF", "one two", "EOF", "ls"]).map(isCommand);
+  assert.deepEqual(commit.toSpliced(3, 1), [true, false, false, true, false, false, true]);
+  for (const line of ['DIR="$(dirname "$0")"', "echo $'it\\'s'"]) {
+    assert.deepEqual(lines([line, "cat <<EOF", "one two", "EOF", "ls"]).map(isCommand).slice(1), [true, false, false, true], line);
+  }
+  // Without its end word a "<<" is no heredoc, and nothing after it changes.
+  for (const line of ["  1 << 2 |", 'echo "shift: 1 << n"', "cat <<EOF"]) {
+    assert.deepEqual(lines([line, "ls", "make all"]).map(isCommand).slice(1), [true, true], line);
+  }
+  // A pasted terminal session shows the end marker after the continuation prompt.
+  const session = renderPlain("```console\n$ cat > a <<EOF\n> one two\n> EOF\n$ ls -la\n```\n").raw.slice(1);
+  assert.ok(session[3].includes(SGR_MAP.FLG) && !session[2].includes(SGR_MAP.CMD));
+  assert.equal(isCommand(lines(['echo "one', 'see <<EOF"', "ls"])[2]), true);
+  for (const line of ["echo $[1<<n]", "echo ${a[1<<n]}", "echo $((a<<(b+(c))))", 'echo "a << b"', "cat <<< word", "echo $((1 << SHIFT))", "ls # see << EOF"]) {
+    assert.deepEqual(lines([line, "ls"]).map(isCommand), [true, true], line);
+  }
+});
+
+const toolWith = (toolStyle, renderers, ui = { requestRender() {} }) =>
+  new ToolExecutionComponent("demo", "1", {}, { toolStyle }, renderers, ui, "/tmp");
+
+test("a tool that draws nothing itself takes no line in any style", { skip: !ToolExecutionComponent }, () => {
+  const text = (lines) => ({ render: () => lines, invalidate() {} });
+  for (const style of ["bar", "classic", "framed", "card"]) {
+    const drawing = (lines) => toolWith(style, { renderShell: "self", renderCall: () => text(lines) }).render(60);
+    assert.deepEqual(drawing([]), [], style);
+    assert.ok(drawing(["hello"]).some((line) => line.includes("hello")), style);
+  }
+});
+
+test("the classic status dot stops blinking once its tool leaves the screen", { skip: !ToolExecutionComponent }, (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let requests = 0;
+  const tool = toolWith("classic", { renderCall: () => ({ render: () => ["call"], invalidate() {} }) }, { requestRender: () => requests++ });
+  const blink = (render) => {
+    requests = 0;
+    for (let i = 0; i < 6; i++) {
+      if (render) tool.render(60);
+      t.mock.timers.tick(550);
+    }
+    return requests;
+  };
+  assert.equal(blink(true), 6);
+  assert.ok(blink(false) <= 1);
+  assert.equal(blink(false), 0);
+  assert.equal(blink(true), 6, "it blinks again when the tool is drawn again");
+});
+
+test("a diagram nothing can draw gets one warning, whatever its line ends", { skip: !InteractiveMode }, async () => {
+  const { createDiagramMarkdownTransformer } = await import("../src/diagrams.ts");
+  const codingDist = dirname(dirname(artPngPath));
+  const { createMermaidMarkdownTransformer } = await import(
+    pathToFileURL(join(codingDist, "modes/interactive/components/mermaid.js")).href
+  );
+  const theme = { fg: (_token, text) => text, bold: (text) => text };
+  const host = {
+    mermaidMarkdownTransformer: createMermaidMarkdownTransformer({ getMode: () => "streaming", theme }),
+    settingsManager: { getMermaidRenderingMode: () => "streaming" },
+    isFullscreen: () => true,
+    session: { extensionRunner: { getMarkdownTransformers: () => [createDiagramMarkdownTransformer(() => theme)] } },
+  };
+  const context = { messageType: "assistant", isStreaming: false, availableWidth: 30 };
+  const draw = (markdown) =>
+    InteractiveMode.prototype.getMarkdownTransformers.call(host).reduce((text, transform) => transform(text, context), markdown);
+  const wide = "graph LR\n  A[A rather long first label] --> B[A rather long second label]";
+  for (const [source, warning] of [[wide, /cols, 28 fit|not rendered/g], ["sankey-beta\nA,B,10", /draw as source/g]]) {
+    const markdown = `\`\`\`mermaid\n${source}\n\`\`\`\n`;
+    for (const eol of ["\n", "\r\n"]) {
+      const drawn = draw(markdown.replaceAll("\n", eol));
+      assert.equal(drawn.match(warning)?.length, 1, JSON.stringify(drawn));
+    }
+  }
 });

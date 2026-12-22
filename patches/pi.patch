@@ -10,6 +10,28 @@ index 8ddf34a..e4b9041 100644
  	process.env.AI_AGENT = "pi";
  	process.emitWarning = (() => {}) as typeof process.emitWarning;
  
+diff --git a/packages/coding-agent/src/core/extensions/types.ts b/packages/coding-agent/src/core/extensions/types.ts
+index ca2b418..2507f80 100644
+--- a/packages/coding-agent/src/core/extensions/types.ts
++++ b/packages/coding-agent/src/core/extensions/types.ts
+@@ -1614,6 +1614,17 @@ export interface MarkdownTransformContext {
+ 	messageId?: string;
+ 	/** Persisted session-entry ISO timestamp. Undefined for live messages or live rendering; available when rendering from persisted session entries. */
+ 	timestamp?: string;
++	/** Prismantis: what this pi draws itself, for the companion extension. Only extension transformers receive it. */
++	prismantis?: {
++		/** The `markdown.mermaid` setting. */
++		mermaid: "off" | "final" | "streaming";
++		/** Whether a click on a `pi-*:` link reaches pi. */
++		buttons: boolean;
++		/** GitHub alerts are drawn as Markdown, so extensions leave them alone. */
++		alerts: boolean;
++		/** Draw one fenced Mermaid block with the built-in renderer; undefined when it cannot. */
++		renderMermaid(fence: string): string | undefined;
++	};
+ }
+ 
+ export type MarkdownTransformer = (markdown: string, context: MarkdownTransformContext) => string;
 diff --git a/packages/coding-agent/src/core/settings-defaults.ts b/packages/coding-agent/src/core/settings-defaults.ts
 index 8a749fd..05044d1 100644
 --- a/packages/coding-agent/src/core/settings-defaults.ts
@@ -124,7 +146,7 @@ index 4929b27..8b0ca24 100644
  export interface WarningSettings extends Static<typeof WarningSettingsSchema> {}
  export interface NoticeSettings extends Static<typeof NoticeSettingsSchema> {}
 diff --git a/packages/coding-agent/src/core/tools/renderers/bash.ts b/packages/coding-agent/src/core/tools/renderers/bash.ts
-index 00b7a93..a6d5fd3 100644
+index 00b7a93..c0d733d 100644
 --- a/packages/coding-agent/src/core/tools/renderers/bash.ts
 +++ b/packages/coding-agent/src/core/tools/renderers/bash.ts
 @@ -6,7 +6,7 @@
@@ -132,11 +154,11 @@ index 00b7a93..a6d5fd3 100644
   */
  
 -import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-+import { Container, highlightShellLine, Spacer, Text } from "@earendil-works/pi-tui";
++import { Container, highlightShell, Spacer, Text } from "@earendil-works/pi-tui";
  import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
  import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
  import { theme } from "../../../modes/interactive/theme/theme.ts";
-@@ -21,8 +21,27 @@ function formatShellCall(args: { command?: string; timeout?: number } | undefine
+@@ -21,8 +21,24 @@ function formatShellCall(args: { command?: string; timeout?: number } | undefine
  	const command = str(args?.command);
  	const timeout = args?.timeout as number | undefined;
  	const timeoutSuffix = timeout ? theme.fg("muted", ` (timeout ${timeout}s)`) : "";
@@ -156,10 +178,7 @@ index 00b7a93..a6d5fd3 100644
 +			codeComment: (s: string) => theme.fg("syntaxComment", s),
 +			codeText: (s: string) => theme.fg("toolTitle", s),
 +		};
-+		const highlighted = command
-+			.split("\n")
-+			.map((line) => highlightShellLine(line, hooks))
-+			.join("\n");
++		const highlighted = highlightShell(command.split("\n"), hooks).join("\n");
 +		return theme.fg("toolTitle", theme.bold(`${prompt} `)) + highlighted + timeoutSuffix;
 +	}
 +	return theme.fg("toolTitle", theme.bold(`${prompt} ${command}`)) + timeoutSuffix;
@@ -1024,7 +1043,7 @@ index 9ad3095..c7d48c8 100644
  		const content = new Container();
  
 diff --git a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts b/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
-index 56615c5..17465cb 100644
+index 56615c5..426983b 100644
 --- a/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
 +++ b/packages/coding-agent/src/modes/interactive/components/tool-execution.ts
 @@ -11,13 +11,11 @@ import {
@@ -1065,17 +1084,19 @@ index 56615c5..17465cb 100644
  	private callRendererComponent?: Component;
  	private resultRendererComponent?: Component;
  	private rendererState: any = {};
-@@ -50,6 +53,9 @@ export class ToolExecutionComponent extends Container {
+@@ -50,6 +53,11 @@ export class ToolExecutionComponent extends Container {
  	private showImages: boolean;
  	private imageWidthCells: number;
  	private outputPad: number;
 +	private toolStyle: ToolStyle;
 +	private blinkTimer?: NodeJS.Timeout;
 +	private blinkOn = true;
++	/** Set by render(); a blink timer that finds it unset belongs to a component that left the screen. */
++	private renderedSinceBlink = false;
  	private isPartial = true;
  	private toolDefinition?: ToolRenderers;
  	private ui: TUI;
-@@ -83,6 +89,12 @@ export class ToolExecutionComponent extends Container {
+@@ -83,6 +91,12 @@ export class ToolExecutionComponent extends Container {
  		this.showImages = options.showImages ?? true;
  		this.imageWidthCells = options.imageWidthCells ?? 60;
  		this.outputPad = options.outputPad ?? 1;
@@ -1088,7 +1109,7 @@ index 56615c5..17465cb 100644
  		this.ui = ui;
  		this.cwd = cwd;
  
-@@ -94,14 +106,11 @@ export class ToolExecutionComponent extends Container {
+@@ -94,14 +108,11 @@ export class ToolExecutionComponent extends Container {
  		this.contentBox = new Box(1, 1, (text: string) => theme.bg("toolPendingBg", text));
  		this.contentText = new Text("", 1, 1, (text: string) => theme.bg("toolPendingBg", text));
  		this.contentTextRegion = this.createResultRegion(this.contentText);
@@ -1106,7 +1127,7 @@ index 56615c5..17465cb 100644
  		this.updateDisplay();
  	}
  
-@@ -220,6 +229,88 @@ export class ToolExecutionComponent extends Container {
+@@ -220,6 +231,89 @@ export class ToolExecutionComponent extends Container {
  		this.updateDisplay();
  	}
  
@@ -1143,10 +1164,11 @@ index 56615c5..17465cb 100644
 +		if (this.isPartial && this.toolStyle === "classic" && !this.hideComponent) {
 +			if (!this.blinkTimer) {
 +				this.blinkTimer = setInterval(() => {
-+					if (!this.isPartial || this.toolStyle !== "classic" || this.hideComponent) {
++					if (!this.isPartial || this.toolStyle !== "classic" || this.hideComponent || !this.renderedSinceBlink) {
 +						this.stopBlinkTimer();
 +						return;
 +					}
++					this.renderedSinceBlink = false;
 +					this.blinkOn = !this.blinkOn;
 +					this.ui.requestRender();
 +				}, 550);
@@ -1195,7 +1217,7 @@ index 56615c5..17465cb 100644
  	setShowImages(show: boolean): void {
  		this.showImages = show;
  		this.updateDisplay();
-@@ -238,11 +329,12 @@ export class ToolExecutionComponent extends Container {
+@@ -238,11 +332,14 @@ export class ToolExecutionComponent extends Container {
  	override render(width: number): readonly string[] {
  		if (this.argsPending) this.updateDisplay();
  		if (this.hideComponent) {
@@ -1203,13 +1225,28 @@ index 56615c5..17465cb 100644
  			this.selfLines = undefined;
  			return [];
  		}
++		this.renderedSinceBlink = true;
++		if (!this.blinkTimer) this.updateBlinkTimer();
  
 -		if (this.hasRendererDefinition() && this.getRenderShell() === "self") {
 +		if (this.hasRendererDefinition() && this.getRenderShell() === "self" && this.toolStyle === "card") {
  			const contentLines = this.selfRenderContainer.render(width);
  			this.selfRenderHeight = contentLines.length;
  			if (contentLines.length === 0 && this.imageComponents.length === 0) {
-@@ -276,7 +368,9 @@ export class ToolExecutionComponent extends Container {
+@@ -272,11 +369,22 @@ export class ToolExecutionComponent extends Container {
+ 			return lines;
+ 		}
+ 
++		// A tool that draws itself hides by drawing nothing; do not leave the spacer above it behind.
++		if (
++			this.hasRendererDefinition() &&
++			this.getRenderShell() === "self" &&
++			this.imageComponents.length === 0 &&
++			this.activeShell?.render(width).length === 0
++		) {
++			return [];
++		}
+ 		return super.render(width);
  	}
  
  	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
@@ -1220,7 +1257,7 @@ index 56615c5..17465cb 100644
  		if (event.y <= 0 || event.y > this.selfRenderHeight) return undefined;
  		return this.selfRenderContainer.handleMouse({
  			...event,
-@@ -287,11 +381,20 @@ export class ToolExecutionComponent extends Container {
+@@ -287,11 +395,20 @@ export class ToolExecutionComponent extends Container {
  
  	private updateDisplay(): void {
  		this.argsPending = false;
@@ -1246,7 +1283,7 @@ index 56615c5..17465cb 100644
  
  		let hasContent = false;
  		this.hideComponent = false;
-@@ -299,7 +402,10 @@ export class ToolExecutionComponent extends Container {
+@@ -299,7 +416,10 @@ export class ToolExecutionComponent extends Container {
  			const renderContainer = this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox;
  			if (renderContainer instanceof Box) {
  				renderContainer.setBgFn(bgFn);
@@ -1258,7 +1295,7 @@ index 56615c5..17465cb 100644
  			}
  			renderContainer.clear();
  
-@@ -350,8 +456,9 @@ export class ToolExecutionComponent extends Container {
+@@ -350,8 +470,9 @@ export class ToolExecutionComponent extends Container {
  				}
  			}
  		} else {
@@ -1270,7 +1307,7 @@ index 56615c5..17465cb 100644
  			this.contentText.setText(this.formatToolExecution());
  			hasContent = true;
  		}
-@@ -406,6 +513,7 @@ export class ToolExecutionComponent extends Container {
+@@ -406,6 +527,7 @@ export class ToolExecutionComponent extends Container {
  		if (this.hasRendererDefinition() && !hasContent && this.imageComponents.length === 0) {
  			this.hideComponent = true;
  		}
@@ -1382,7 +1419,7 @@ index 6f01f1d..2bda691 100644
  	}
  
 diff --git a/packages/coding-agent/src/modes/interactive/interactive-mode.ts b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
-index 114d7c1..95dad51 100644
+index 114d7c1..e2682f4 100644
 --- a/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 +++ b/packages/coding-agent/src/modes/interactive/interactive-mode.ts
 @@ -129,7 +129,7 @@ import {
@@ -1414,7 +1451,34 @@ index 114d7c1..95dad51 100644
  
  		// Register themes from resource loader and initialize
  		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
-@@ -2303,6 +2309,10 @@ export class InteractiveMode {
+@@ -1591,12 +1597,25 @@ export class InteractiveMode {
+ 		}
+ 	}
+ 
++	/** Only the fullscreen TUI receives clicks and follows links itself. */
++	private isFullscreen(): boolean {
++		return this.renderer?.mode !== "regular";
++	}
++
+ 	private getMarkdownThemeWithSettings(): MarkdownTheme {
++		const settingsManager = this.settingsManager;
++		const isFullscreen = () => this.isFullscreen();
+ 		return {
+ 			...getMarkdownTheme(),
+ 			codeBlockIndent: this.settingsManager.getCodeBlockIndent(),
+ 			resolveLink: (href) => resolveLinkUrl(href, this.sessionManager.getCwd()),
+-			showLinkUrls: this.settingsManager.getShowLinkUrls(),
++			// Getters: switching the TUI mode redraws components that already hold this theme.
++			get showLinkUrls() {
++				return settingsManager.getShowLinkUrls() || (!isFullscreen() && !getCapabilities().hyperlinks);
++			},
++			get buttons() {
++				return isFullscreen();
++			},
+ 		};
+ 	}
+ 
+@@ -2303,6 +2322,10 @@ export class InteractiveMode {
  		this.footerDataProvider.setCwd(this.sessionManager.getCwd());
  		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
  		this.outputPad = this.settingsManager.getOutputPad();
@@ -1425,16 +1489,36 @@ index 114d7c1..95dad51 100644
  		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
  		const clearOnShrink = this.settingsManager.getClearOnShrink();
  		this.ui.setClearOnShrink(clearOnShrink);
-@@ -2480,7 +2490,7 @@ export class InteractiveMode {
+@@ -2480,7 +2503,27 @@ export class InteractiveMode {
  	}
  
  	private getMarkdownTransformers(): MarkdownTransformer[] {
 -		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
-+		return [...this.session.extensionRunner.getMarkdownTransformers(), this.mermaidMarkdownTransformer];
++		const builtIn = this.mermaidMarkdownTransformer;
++		const extensions = this.session.extensionRunner.getMarkdownTransformers().map(
++			(transformer): MarkdownTransformer =>
++				(markdown, context) =>
++					transformer(markdown, {
++						...context,
++						prismantis: {
++							mermaid: this.settingsManager.getMermaidRenderingMode(),
++							buttons: this.isFullscreen(),
++							alerts: true,
++							renderMermaid: (source) => {
++								// The built-in renderer's lexer does the same to line ends.
++								const fence = source.replace(/\r\n|\r/g, "\n");
++								const drawn = builtIn(fence, context);
++								// The built-in renderer keeps the fence, with a warning after it, when it cannot draw it.
++								return typeof drawn === "string" && !drawn.startsWith(fence) ? drawn : undefined;
++							},
++						},
++					}),
++		);
++		return [...extensions, builtIn];
  	}
  
  	/** Markdown of a changelog or release note that runs the Markdown transformers of the `changelog` type. */
-@@ -3779,6 +3789,9 @@ export class InteractiveMode {
+@@ -3779,6 +3822,9 @@ export class InteractiveMode {
  						this.hiddenThinkingLabel,
  						this.outputPad,
  						this.getMarkdownTransformers(),
@@ -1444,7 +1528,7 @@ index 114d7c1..95dad51 100644
  					);
  					this.streamingMessage = event.message;
  					this.chatContainer.addChild(this.streamingComponent);
-@@ -3803,6 +3816,7 @@ export class InteractiveMode {
+@@ -3803,6 +3849,7 @@ export class InteractiveMode {
  										showImages: this.settingsManager.getShowImages(),
  										imageWidthCells: this.settingsManager.getImageWidthCells(),
  										outputPad: this.outputPad,
@@ -1452,7 +1536,7 @@ index 114d7c1..95dad51 100644
  									},
  									this.getRegisteredToolDefinition(content.name),
  									this.ui,
-@@ -3882,6 +3896,7 @@ export class InteractiveMode {
+@@ -3882,6 +3929,7 @@ export class InteractiveMode {
  							showImages: this.settingsManager.getShowImages(),
  							imageWidthCells: this.settingsManager.getImageWidthCells(),
  							outputPad: this.outputPad,
@@ -1460,7 +1544,7 @@ index 114d7c1..95dad51 100644
  						},
  						this.getRegisteredToolDefinition(event.toolName),
  						this.ui,
-@@ -4248,6 +4263,7 @@ export class InteractiveMode {
+@@ -4248,6 +4296,7 @@ export class InteractiveMode {
  								this.getMarkdownTransformers(),
  								options?.messageId,
  								options?.timestamp,
@@ -1468,7 +1552,7 @@ index 114d7c1..95dad51 100644
  							);
  							this.chatContainer.addChild(userComponent);
  						}
-@@ -4259,6 +4275,7 @@ export class InteractiveMode {
+@@ -4259,6 +4308,7 @@ export class InteractiveMode {
  							this.getMarkdownTransformers(),
  							options?.messageId,
  							options?.timestamp,
@@ -1476,7 +1560,7 @@ index 114d7c1..95dad51 100644
  						);
  						this.chatContainer.addChild(userComponent);
  					}
-@@ -4278,6 +4295,7 @@ export class InteractiveMode {
+@@ -4278,6 +4328,7 @@ export class InteractiveMode {
  					this.getMarkdownTransformers(),
  					options?.messageId,
  					options?.timestamp,
@@ -1484,7 +1568,7 @@ index 114d7c1..95dad51 100644
  				);
  				this.chatContainer.addChild(assistantComponent);
  				break;
-@@ -4343,6 +4361,7 @@ export class InteractiveMode {
+@@ -4343,6 +4394,7 @@ export class InteractiveMode {
  								showImages: this.settingsManager.getShowImages(),
  								imageWidthCells: this.settingsManager.getImageWidthCells(),
  								outputPad: this.outputPad,
@@ -1492,7 +1576,7 @@ index 114d7c1..95dad51 100644
  							},
  							this.getRegisteredToolDefinition(content.name),
  							this.ui,
-@@ -5316,6 +5335,8 @@ export class InteractiveMode {
+@@ -5316,6 +5368,8 @@ export class InteractiveMode {
  					defaultProjectTrust: this.settingsManager.getDefaultProjectTrust(),
  					editorPaddingX: this.settingsManager.getEditorPaddingX(),
  					outputPad: this.settingsManager.getOutputPad(),
@@ -1501,7 +1585,7 @@ index 114d7c1..95dad51 100644
  					autocompleteMaxVisible: this.settingsManager.getAutocompleteMaxVisible(),
  					quietStartup: this.settingsManager.getQuietStartup(),
  					clearOnShrink: this.settingsManager.getClearOnShrink(),
-@@ -5460,6 +5481,32 @@ export class InteractiveMode {
+@@ -5460,6 +5514,32 @@ export class InteractiveMode {
  						}
  						this.ui.requestRender();
  					},
@@ -1534,7 +1618,7 @@ index 114d7c1..95dad51 100644
  					onAutocompleteMaxVisibleChange: (maxVisible) => {
  						this.settingsManager.setAutocompleteMaxVisible(maxVisible);
  						this.defaultEditor.setAutocompleteMaxVisible(maxVisible);
-@@ -6889,6 +6936,10 @@ export class InteractiveMode {
+@@ -6889,6 +6969,10 @@ export class InteractiveMode {
  			}
  			this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
  			this.outputPad = this.settingsManager.getOutputPad();
@@ -1710,7 +1794,7 @@ index 6487c1c..6d635c6 100644
  }
 diff --git a/packages/coding-agent/src/utils/art-png.ts b/packages/coding-agent/src/utils/art-png.ts
 new file mode 100644
-index 0000000..476276b
+index 0000000..16b15ab
 --- /dev/null
 +++ b/packages/coding-agent/src/utils/art-png.ts
 @@ -0,0 +1,241 @@
@@ -1718,6 +1802,7 @@ index 0000000..476276b
 +import { createHash } from "node:crypto";
 +import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 +import { dirname, join, sep } from "node:path";
++import { pathToFileURL } from "node:url";
 +import { clickablePayloadUrls, colorToHex, visibleWidth } from "@earendil-works/pi-tui";
 +import { theme } from "../modes/interactive/theme/theme.ts";
 +
@@ -1817,8 +1902,7 @@ index 0000000..476276b
 +
 +/** `file://...#L1` URL: Orca opens the PNG tab on desktop and mobile previews it from the worktree path (no desktop focus steal). */
 +export function artPngFileUrl(url: string): string {
-+	const filePath = artPngFilePath(url);
-+	return `file://${encodeURI(filePath)}#L1`;
++	return `${pathToFileURL(artPngFilePath(url)).href}#L1`;
 +}
 +
 +/** Export art only once it has stayed the same this long, so a streaming table is not exported once per update. */
@@ -2025,10 +2109,10 @@ index 1ead2e8..d501021 100644
  		this.cache = undefined;
  		this.childLines = undefined;
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index b604302..21cd63b 100644
+index b604302..5614ce1 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -1,12 +1,76 @@
+@@ -1,12 +1,91 @@
  import { Lexer, Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens, type TokensList } from "marked";
  import markedCjkFriendly from "marked-cjk-friendly";
  import { renderLatex } from "../latex.ts";
@@ -2042,7 +2126,7 @@ index b604302..21cd63b 100644
 +	analyzeSmartTable,
 +	CELL_BR_RE,
 +	highlightInlineProse,
-+	highlightShellLine,
++	highlightShell,
 +	isShellLanguage,
 +	type PrismantisThemeHooks,
 +	richTableHtml,
@@ -2050,6 +2134,16 @@ index b604302..21cd63b 100644
 +	TAG_LINE_RE,
 +} from "./prismantis-markdown.ts";
 +import { PayloadLinks } from "./payload-links.ts";
++
++/** Color and text style only; OSC 8 links stay. */
++const SGR_RE = /\x1b\[[0-9;:]*m/g;
++const ALERT_RE = /^\[!(note|tip|important|warning|caution)\](?![([])[ \t]*([^\n]*)(?:\n|$)/i;
++
++function hasLinkOrCode(tokens: readonly Token[] | undefined): boolean {
++	return (tokens ?? []).some(
++		(token) => token.type === "link" || token.type === "codespan" || hasLinkOrCode((token as Tokens.Generic).tokens),
++	);
++}
  
  const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
  
@@ -2072,6 +2166,11 @@ index b604302..21cd63b 100644
 +			return hyperlink(theme.codeBlockBorder(part.label), url.startsWith("pi-") ? links.shorten(url) : url);
 +		})
 +		.join(" ");
++}
++
++/** Spaces between `left` and a copy button, and the button; nothing where a click would not reach pi. */
++function trailingCopyButton(theme: MarkdownTheme, links: PayloadLinks, text: string, gap: number): string {
++	return theme.buttons === false ? "" : " ".repeat(gap) + copyButton(theme, links, text);
 +}
 +
 +function copyLinksRow(
@@ -2107,7 +2206,7 @@ index b604302..21cd63b 100644
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -368,6 +432,17 @@ export interface MarkdownTheme {
+@@ -368,6 +447,19 @@ export interface MarkdownTheme {
  	resolveLink?: (href: string) => string | undefined;
  	/** Print link targets after the link text also when the terminal makes links clickable (default: false). */
  	showLinkUrls?: boolean;
@@ -2120,12 +2219,14 @@ index b604302..21cd63b 100644
 +		fileUrl: (payloadUrl: string) => string | undefined;
 +		prefetch: (payloadUrls: readonly string[], owner: object) => void;
 +	};
++	/** Whether clicks reach pi, which `pi-*:` buttons need (default: true). Without it those buttons are not drawn. */
++	buttons?: boolean;
 +	/** Prismantis formatting & semantic highlighting hooks (optional). */
 +	prismantis?: PrismantisThemeHooks;
  }
  
  export interface MarkdownOptions {
-@@ -384,6 +459,8 @@ export interface MarkdownOptions {
+@@ -384,6 +476,8 @@ export interface MarkdownOptions {
  interface InlineStyleContext {
  	applyText: (text: string) => string;
  	stylePrefix: string;
@@ -2134,7 +2235,7 @@ index b604302..21cd63b 100644
  }
  
  /** A top-level block of the last render, keyed by its source, reused by the next render. */
-@@ -403,6 +480,8 @@ function defaultLinkUrl(href: string): string | undefined {
+@@ -403,6 +497,8 @@ function defaultLinkUrl(href: string): string | undefined {
  
  export class Markdown implements Component {
  	private text: string;
@@ -2143,7 +2244,7 @@ index b604302..21cd63b 100644
  	private paddingX: number; // Left/right padding
  	private paddingY: number; // Top/bottom padding
  	private defaultTextStyle?: DefaultTextStyle;
-@@ -471,12 +550,13 @@ export class Markdown implements Component {
+@@ -471,12 +567,13 @@ export class Markdown implements Component {
  
  		// Calculate available width for content (subtract horizontal padding)
  		const contentWidth = Math.max(1, width - this.paddingX * 2);
@@ -2158,23 +2259,20 @@ index b604302..21cd63b 100644
  			// Update cache
  			this.cachedText = this.text;
  			this.cachedWidth = width;
-@@ -484,6 +564,15 @@ export class Markdown implements Component {
+@@ -484,6 +581,12 @@ export class Markdown implements Component {
  			return result;
  		}
  
 +		// Extensions write the payload into the link. Orca/patched pi: `pi-png-open:` buttons become a worktree
-+		// `file://...#L1` link so paired/mobile clients preview the PNG locally instead of opening it on the host; the
-+		// `▣ png` button next to them carries the same payload, which is what gets prefetched below.
++		// `file://...#L1` link so paired/mobile clients preview the PNG locally instead of opening it on the host.
 +		text = this.payloadLinks.shortenText(text, (url) =>
-+			url.startsWith("pi-png-open:")
-+				? this.theme.artPng?.fileUrl(`pi-png:${url.slice("pi-png-open:".length)}`)
-+				: undefined,
++			url.startsWith("pi-png-open:") ? this.artFileUrl(`pi-png:${url.slice("pi-png-open:".length)}`) : undefined,
 +		);
 +
  		// Replace tabs with 3 spaces for consistent rendering
  		const normalizedText = text.replace(/\t/g, "   ");
  
-@@ -532,6 +621,7 @@ export class Markdown implements Component {
+@@ -532,6 +635,7 @@ export class Markdown implements Component {
  
  		// Combine top padding, content, and bottom padding
  		const result = emptyLines.concat(contentLines, emptyLines);
@@ -2182,10 +2280,17 @@ index b604302..21cd63b 100644
  
  		// Update cache
  		this.cachedText = this.text;
-@@ -541,6 +631,14 @@ export class Markdown implements Component {
+@@ -541,6 +645,21 @@ export class Markdown implements Component {
  		return result.length > 0 ? result : [""];
  	}
  
++	/** File URL of an art payload; its PNG is prefetched for as long as the link is on screen. */
++	private artFileUrl(payloadUrl: string): string | undefined {
++		const fileUrl = this.theme.artPng?.fileUrl(payloadUrl);
++		if (fileUrl) this.payloadLinks.showAs(payloadUrl, fileUrl);
++		return fileUrl;
++	}
++
 +	/** Drop payloads that left the screen and prefetch the art that is on it; an empty list cancels pending art. */
 +	private syncPayloads(lines: readonly string[]): void {
 +		this.payloadLinks.retain(lines);
@@ -2197,15 +2302,47 @@ index b604302..21cd63b 100644
  	/** Render one top-level block to output lines: wrapped, with margins, and padded or backgrounded to the width. */
  	private renderBlock(
  		block: RenderedBlock,
-@@ -666,6 +764,7 @@ export class Markdown implements Component {
+@@ -666,7 +785,39 @@ export class Markdown implements Component {
  		return {
  			applyText: (text: string) => this.applyDefaultStyle(text),
  			stylePrefix: this.getDefaultStylePrefix(),
 +			highlightProse: Boolean(this.theme.prismantis) && !this.defaultTextStyle?.italic,
++		};
++	}
++
++	/** Title, color and remaining content of a GitHub alert (`> [!NOTE]`), or undefined for a plain quote. */
++	private parseAlert(
++		quote: Tokens.Blockquote,
++	): { title: Token[]; color: (text: string) => string; body: Token[] } | undefined {
++		const p = this.theme.prismantis;
++		const [first, ...rest] = quote.tokens ?? [];
++		if (!p || first?.type !== "paragraph") return undefined;
++		const text = (first as Tokens.Paragraph).text;
++		const match = ALERT_RE.exec(text);
++		if (!match) return undefined;
++		const level = match[1]!.toLowerCase();
++		const colors: Record<string, ((text: string) => string) | undefined> = {
++			note: p.link,
++			tip: p.success,
++			important: p.accent,
++			warning: p.warning,
++			caution: p.error,
  		};
++		const lexer = new Lexer(markdownParser.defaults);
++		lexer.tokens.links = this.cachedTokens?.deref()?.tokens.links ?? lexer.tokens.links;
++		const title = lexer.inlineTokens(`${level.toUpperCase()} ${match[2]!.trim()}`.trimEnd());
++		const color = colors[level] ?? this.theme.quoteBorder;
++		const remaining = text.slice(match[0].length);
++		if (remaining.trim() === "") {
++			while (rest[0]?.type === "space") rest.shift();
++			return { title, color, body: rest };
++		}
++		const paragraph = { type: "paragraph", raw: remaining, text: remaining, tokens: lexer.inlineTokens(remaining) };
++		return { title, color, body: [paragraph as Tokens.Paragraph, ...rest] };
  	}
  
-@@ -680,6 +779,47 @@ export class Markdown implements Component {
+ 	private renderToken(
+@@ -680,6 +831,47 @@ export class Markdown implements Component {
  		switch (token.type) {
  			case "heading": {
  				const headingLevel = token.depth;
@@ -2253,7 +2390,7 @@ index b604302..21cd63b 100644
  				const headingPrefix = `${"#".repeat(headingLevel)} `;
  
  				// Build a heading-specific style context so inline tokens (codespan, bold, etc.)
-@@ -740,7 +880,53 @@ export class Markdown implements Component {
+@@ -740,7 +932,54 @@ export class Markdown implements Component {
  			}
  
  			case "code": {
@@ -2268,7 +2405,7 @@ index b604302..21cd63b 100644
 +
 +					let styledLines: string[];
 +					if (isShellLanguage(token.lang)) {
-+						styledLines = rawLines.map((line) => highlightShellLine(line, p));
++						styledLines = highlightShell(rawLines, p);
 +					} else if (this.theme.highlightCode && token.lang) {
 +						const key = `${token.lang ?? ""}\0${token.text}`;
 +						let highlighted = this.blockHighlightedCode?.get(key);
@@ -2291,13 +2428,14 @@ index b604302..21cd63b 100644
 +					const headerFn = p.codeHeader ?? this.theme.codeBlockBorder;
 +					const headerLeft = headerFn(`── ${token.lang || "code"}`);
 +					const btnPlain = "⧉ copy";
-+					const maxBodyWidth = Math.max(0, ...bodyRows.map(visibleWidth));
++					// Not Math.max(...rows): a long block has more rows than a call can take arguments.
++					const maxBodyWidth = bodyRows.reduce((widest, row) => Math.max(widest, visibleWidth(row)), 0);
 +					const targetWidth = Math.min(
 +						width,
 +						Math.max(visibleWidth(headerLeft) + 4 + visibleWidth(btnPlain), maxBodyWidth),
 +					);
 +					const gap = Math.max(2, targetWidth - visibleWidth(headerLeft) - visibleWidth(btnPlain));
-+					lines.push(`${headerLeft}${" ".repeat(gap)}${copyButton(this.theme, this.payloadLinks, token.text)}`);
++					lines.push(headerLeft + trailingCopyButton(this.theme, this.payloadLinks, token.text, gap));
 +					lines.push(...bodyRows);
 +					if (nextTokenType && nextTokenType !== "space") {
 +						lines.push("");
@@ -2307,16 +2445,57 @@ index b604302..21cd63b 100644
  				lines.push(this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`));
  				if (this.theme.highlightCode) {
  					const key = `${token.lang ?? ""}\0${token.text}`;
-@@ -759,7 +945,7 @@ export class Markdown implements Component {
+@@ -759,7 +998,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
 -				lines.push(this.theme.codeBlockBorder("```"));
-+				lines.push(this.theme.codeBlockBorder("```") + "  " + copyButton(this.theme, this.payloadLinks, token.text));
++				lines.push(this.theme.codeBlockBorder("```") + trailingCopyButton(this.theme, this.payloadLinks, token.text, 2));
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -857,7 +1043,13 @@ export class Markdown implements Component {
+@@ -781,7 +1020,8 @@ export class Markdown implements Component {
+ 			}
+ 
+ 			case "blockquote": {
+-				const quoteStyle = (text: string) => this.theme.quote(this.theme.italic(text));
++				const alert = this.parseAlert(token as Tokens.Blockquote);
++				const quoteStyle = (text: string) => this.theme.quote(alert ? text : this.theme.italic(text));
+ 				const quoteStylePrefix = this.getStylePrefix(quoteStyle);
+ 				const applyQuoteStyle = (line: string): string => {
+ 					if (!quoteStylePrefix) {
+@@ -814,7 +1054,7 @@ export class Markdown implements Component {
+ 					applyText: (text: string) => text,
+ 					stylePrefix: quoteStylePrefix,
+ 				};
+-				const quoteTokens = token.tokens || [];
++				const quoteTokens = alert?.body ?? token.tokens ?? [];
+ 				const renderedQuoteLines: string[] = [];
+ 				for (let i = 0; i < quoteTokens.length; i++) {
+ 					const quoteToken = quoteTokens[i];
+@@ -834,11 +1074,20 @@ export class Markdown implements Component {
+ 					renderedQuoteLines.pop();
+ 				}
+ 
++				const border = alert ? alert.color("▌ ") : this.theme.quoteBorder("│ ");
++				if (alert) {
++					const titleStyle = (text: string) => alert.color(this.theme.bold(text));
++					const title = this.renderInlineTokens(alert.title, {
++						applyText: titleStyle,
++						stylePrefix: this.getStylePrefix(titleStyle),
++					});
++					for (const titleLine of wrapTextWithAnsi(title, quoteContentWidth)) lines.push(border + titleLine);
++				}
+ 				for (const quoteLine of renderedQuoteLines) {
+ 					const styledLine = applyQuoteStyle(quoteLine);
+ 					const wrappedLines = wrapTextWithAnsi(styledLine, quoteContentWidth);
+ 					for (const wrappedLine of wrappedLines) {
+-						lines.push(this.theme.quoteBorder("│ ") + wrappedLine);
++						lines.push(border + wrappedLine);
+ 					}
+ 				}
+ 				if (nextTokenType && nextTokenType !== "space") {
+@@ -857,7 +1106,13 @@ export class Markdown implements Component {
  			case "html":
  				// Render HTML as plain text (escaped for terminal), without its comments
  				if ("raw" in token && typeof token.raw === "string") {
@@ -2331,7 +2510,7 @@ index b604302..21cd63b 100644
  				}
  				break;
  
-@@ -880,8 +1072,14 @@ export class Markdown implements Component {
+@@ -880,8 +1135,14 @@ export class Markdown implements Component {
  		let result = "";
  		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
  		const { applyText, stylePrefix } = resolvedStyleContext;
@@ -2346,7 +2525,7 @@ index b604302..21cd63b 100644
  			return segments.map((segment: string) => applyText(segment)).join("\n");
  		};
  
-@@ -931,7 +1129,8 @@ export class Markdown implements Component {
+@@ -931,7 +1192,8 @@ export class Markdown implements Component {
  
  				case "em": {
  					const italicContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
@@ -2356,7 +2535,7 @@ index b604302..21cd63b 100644
  					break;
  				}
  
-@@ -942,7 +1141,8 @@ export class Markdown implements Component {
+@@ -942,7 +1204,8 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
@@ -2366,7 +2545,7 @@ index b604302..21cd63b 100644
  					// Print the target unless the link is clickable or the text already shows it
  					// (autolinked emails use text "foo@bar.com" with href "mailto:foo@bar.com").
  					const showTarget =
-@@ -971,9 +1171,11 @@ export class Markdown implements Component {
+@@ -971,9 +1234,11 @@ export class Markdown implements Component {
  				}
  
  				case "html":
@@ -2379,7 +2558,7 @@ index b604302..21cd63b 100644
  					} else {
  						result += applyTextWithNewlines(token.raw);
  					}
-@@ -1010,9 +1212,22 @@ export class Markdown implements Component {
+@@ -1010,9 +1275,22 @@ export class Markdown implements Component {
  	private renderList(token: Tokens.List, depth: number, width: number, styleContext?: InlineStyleContext): string[] {
  		const lines: string[] = [];
  		const indent = "    ".repeat(depth);
@@ -2402,7 +2581,7 @@ index b604302..21cd63b 100644
  		for (let i = 0; i < token.items.length; i++) {
  			const item = token.items[i];
  			const isLastItem = i === token.items.length - 1;
-@@ -1020,14 +1235,20 @@ export class Markdown implements Component {
+@@ -1020,14 +1298,20 @@ export class Markdown implements Component {
  				? this.options.preserveOrderedListMarkers
  					? (this.getOrderedListMarker(item) ?? `${startNumber + i}. `)
  					: `${startNumber + i}. `
@@ -2428,17 +2607,17 @@ index b604302..21cd63b 100644
  			let renderedAnyLine = false;
  
  			for (const itemToken of item.tokens) {
-@@ -1041,7 +1262,8 @@ export class Markdown implements Component {
+@@ -1041,7 +1325,8 @@ export class Markdown implements Component {
  				for (const line of itemLines) {
  					for (const wrappedLine of wrapTextWithAnsi(line, itemWidth)) {
  						const linePrefix = renderedAnyLine ? continuationPrefix : firstPrefix;
 -						lines.push(linePrefix + wrappedLine);
-+						const body = strikeDone ? p!.taskDone!(stripTerminalSequences(wrappedLine)) : wrappedLine;
++						const body = strikeDone ? p!.taskDone!(wrappedLine.replace(SGR_RE, "")) : wrappedLine;
 +						lines.push(linePrefix + body);
  						renderedAnyLine = true;
  					}
  				}
-@@ -1119,25 +1341,40 @@ export class Markdown implements Component {
+@@ -1119,25 +1404,40 @@ export class Markdown implements Component {
  			return fallbackLines;
  		}
  
@@ -2451,7 +2630,7 @@ index b604302..21cd63b 100644
 +			: cellStyleContext;
 +
  		const maxUnbrokenWordWidth = 30;
-+		const maxLineWidth = (text: string) => Math.max(0, ...text.split("\n").map((seg) => visibleWidth(seg)));
++		const maxLineWidth = (text: string) => text.split("\n").reduce((widest, seg) => Math.max(widest, visibleWidth(seg)), 0);
  
  		// Calculate natural column widths (what each column needs without constraints)
  		const naturalWidths: number[] = [];
@@ -2483,7 +2662,7 @@ index b604302..21cd63b 100644
  		}
  
  		let minColumnWidths = minWordWidths;
-@@ -1210,46 +1447,66 @@ export class Markdown implements Component {
+@@ -1210,46 +1510,66 @@ export class Markdown implements Component {
  			}
  		}
  
@@ -2541,7 +2720,7 @@ index b604302..21cd63b 100644
 -				const text = this.renderInlineTokens(cell.tokens || [], styleContext);
 -				return this.wrapCellText(text, columnWidths[i], styleContext?.stylePrefix);
 +				const smartFn = smart.cellColors.get(`${rowIndex}:${i}`);
-+				const hasCustomInline = (cell.tokens || []).some((t) => t.type === "link" || t.type === "codespan");
++				const hasCustomInline = hasLinkOrCode(cell.tokens);
 +				const text =
 +					smartFn && !hasCustomInline
 +						? smartFn(plainRows[rowIndex]?.[i] ?? cell.text)
@@ -2563,7 +2742,7 @@ index b604302..21cd63b 100644
  			}
  
  			if (rowIndex < token.rows.length - 1) {
-@@ -1259,7 +1516,27 @@ export class Markdown implements Component {
+@@ -1259,7 +1579,31 @@ export class Markdown implements Component {
  
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
@@ -2582,10 +2761,14 @@ index b604302..21cd63b 100644
 +			const payload = Buffer.from(JSON.stringify({ lines: tableArtLines, columns: tableWidth }), "utf8").toString("base64url");
 +			const payloadUrl = `pi-png:${payload}`;
 +			buttons.push({ label: "▣ png", url: payloadUrl });
-+			const fileUrl = this.theme.artPng?.fileUrl(payloadUrl);
++			const fileUrl = this.artFileUrl(payloadUrl);
 +			if (fileUrl) buttons.push({ label: "▣ open", url: fileUrl });
 +		}
-+		lines.splice(tableStart, 0, copyLinksRow(this.theme, this.payloadLinks, buttons, tableWidth));
++		// The terminal itself opens a file URL, so that button works without pi seeing the click.
++		const working = this.theme.buttons === false ? buttons.filter((button) => button.url?.startsWith("file:")) : buttons;
++		if (working.length > 0) {
++			lines.splice(tableStart, 0, copyLinksRow(this.theme, this.payloadLinks, working, tableWidth));
++		}
 +		for (const foot of smart.footerLines) {
 +			lines.push(foot);
 +		}
@@ -2594,10 +2777,10 @@ index b604302..21cd63b 100644
  			lines.push(""); // Add spacing after table
 diff --git a/packages/tui/src/components/payload-links.ts b/packages/tui/src/components/payload-links.ts
 new file mode 100644
-index 0000000..b0cb7bb
+index 0000000..d693e2b
 --- /dev/null
 +++ b/packages/tui/src/components/payload-links.ts
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,102 @@
 +/**
 + * Short in-process ids for button payloads (`pi-copy:`, `pi-html:`, `pi-png:`, `pi-png-open:`).
 + *
@@ -2622,6 +2805,8 @@ index 0000000..b0cb7bb
 +	private nextEntry = 1;
 +	private readonly byUrl = new Map<string, string>();
 +	private readonly byEntry = new Map<string, string>();
++	/** Entries on screen under another URL, such as the file URL of an art PNG. */
++	private readonly aliases = new Map<string, string>();
 +
 +	/** Short URL for a payload URL. The same payload keeps its id while it stays in the rendered lines. */
 +	shorten(url: string): string {
@@ -2638,6 +2823,11 @@ index 0000000..b0cb7bb
 +		return `${url.slice(0, url.indexOf(":"))}:#${entry}`;
 +	}
 +
++	/** Keep a payload for as long as `shown`, a URL drawn in its place, is in the rendered lines. */
++	showAs(url: string, shown: string): void {
++		this.aliases.set(this.shorten(url).split("#")[1]!, shown);
++	}
++
 +	/** Shorten payload URLs that already sit in OSC 8 sequences, such as the ones extensions write. */
 +	shortenText(text: string, rewrite?: (url: string) => string | undefined): string {
 +		if (!text.includes("\x1b]8;;pi-")) return text;
@@ -2652,10 +2842,14 @@ index 0000000..b0cb7bb
 +			if (!line.includes(":#")) continue;
 +			for (const match of line.matchAll(SHORT_LINKS)) live.add(match[1]!);
 +		}
++		for (const [entry, shown] of this.aliases) {
++			if (!live.has(entry) && lines.some((line) => line.includes(shown))) live.add(entry);
++		}
 +		const dropped: string[] = [];
 +		for (const [url, entry] of this.byUrl) {
 +			if (live.has(entry)) continue;
 +			this.byUrl.delete(url);
++			this.aliases.delete(entry);
 +			dropped.push(entry);
 +		}
 +		if (dropped.length === 0) return;
@@ -2691,10 +2885,10 @@ index 0000000..b0cb7bb
 +}
 diff --git a/packages/tui/src/components/prismantis-markdown.ts b/packages/tui/src/components/prismantis-markdown.ts
 new file mode 100644
-index 0000000..1180eff
+index 0000000..e441235
 --- /dev/null
 +++ b/packages/tui/src/components/prismantis-markdown.ts
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,483 @@
 +import type { Tokens } from "marked";
 +import { stripTerminalSequences, visibleWidth } from "../utils.ts";
 +
@@ -2841,6 +3035,62 @@ index 0000000..1180eff
 +			continue;
 +		}
 +		out += plain(part);
++	}
++	return out;
++}
++
++const HEREDOC_RE = /<<<|<<-?[ \t]*((?:\\.|\$?'[^']*'|\$?"[^"]*"|[^\s|&;()<>'"\\`])+)/g;
++/** The end word on a line of its own, maybe indented (`<<-`) or after the "> " prompt of a pasted terminal session. */
++const heredocEnd = (line: string) => line.trim().replace(/^> +/, "");
++
++const SHELL_CACHE_LINES = 4000;
++const SHELL_CACHE_LINE_LENGTH = 1000;
++/** Highlighted lines per color set. A command is highlighted again for every streamed piece of it. */
++const shellCache = new Map<string, Map<string, string>>();
++
++/**
++ * Highlight shell source line by line; heredoc bodies are data, not commands, and stay plain. A "<<" counts as a heredoc
++ * only when its end word follows, so a shift or a word in some string cannot turn off the colors of all lines after it.
++ */
++export function highlightShell(lines: readonly string[], hooks: PrismantisThemeHooks): string[] {
++	const plain = hooks.codeText ?? ((s: string) => s);
++	const colors = [hooks.codeText, hooks.codeCommand, hooks.codeFlag, hooks.codeString, hooks.codeComment]
++		.map((color) => color?.("x"))
++		.join();
++	let cache = shellCache.get(colors);
++	if (!cache) {
++		if (shellCache.size >= 8) shellCache.clear();
++		cache = new Map();
++		shellCache.set(colors, cache);
++	}
++	const lastLine = new Map<string, number>();
++	if (lines.some((line) => line.includes("<<"))) lines.forEach((line, i) => lastLine.set(heredocEnd(line), i));
++	const open: string[] = [];
++	const out: string[] = [];
++	for (const [i, line] of lines.entries()) {
++		if (open.length > 0) {
++			if (heredocEnd(line) === open[0]) open.shift();
++			out.push(plain(line));
++			continue;
++		}
++		if (line.includes("<<")) {
++			let from = i;
++			for (const [, word] of line.matchAll(HEREDOC_RE)) {
++				const end = word?.replace(/\\(.)|\$?'([^']*)'|\$?"([^"]*)"/g, "$1$2$3");
++				if (!end || (lastLine.get(end) ?? -1) <= from) continue;
++				open.push(end);
++				from++;
++			}
++		}
++		let highlighted = cache.get(line);
++		if (highlighted === undefined) {
++			highlighted = highlightShellLine(line, hooks);
++			if (line.length <= SHELL_CACHE_LINE_LENGTH) {
++				if (cache.size >= SHELL_CACHE_LINES) cache.clear();
++				cache.set(line, highlighted);
++			}
++		}
++		out.push(highlighted);
 +	}
 +	return out;
 +}
@@ -3139,7 +3389,7 @@ index 26740c5..cbd2a97 100644
  		this.cachedText = undefined;
  		this.cachedWidth = undefined;
 diff --git a/packages/tui/src/index.ts b/packages/tui/src/index.ts
-index c3d6a26..99f8538 100644
+index c3d6a26..05bc9c7 100644
 --- a/packages/tui/src/index.ts
 +++ b/packages/tui/src/index.ts
 @@ -203,4 +203,6 @@ export {
@@ -3147,5 +3397,5 @@ index c3d6a26..99f8538 100644
  	wrapTextWithAnsi,
  } from "./utils.ts";
 +export { clickablePayloadUrls, resolvePayloadLink } from "./components/payload-links.ts";
-+export { highlightShellLine, type PrismantisThemeHooks } from "./components/prismantis-markdown.ts";
++export { highlightShell, highlightShellLine, type PrismantisThemeHooks } from "./components/prismantis-markdown.ts";
  export type { WheelScrollLines } from "./wheel-scroll.ts";

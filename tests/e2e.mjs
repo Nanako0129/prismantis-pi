@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// End-to-end check against the real pi binary (v1.10.0), in tmux with an isolated agent dir.
+// End-to-end check against the real pi binary, in tmux with an isolated agent dir.
 // No model calls: it replays a synthetic session JSONL containing a ```figure block, a heading,
 // code and a table, so rendering is deterministic and offline.
 //
@@ -91,11 +91,20 @@ function startPi(extraArgs) {
   tmux(args);
 }
 
-async function capture() {
-  await sleep(3500);
-  const plain = tmux(["capture-pane", "-t", sessionName, "-p"]).toString();
-  const ansi = tmux(["capture-pane", "-t", sessionName, "-e", "-p"]).toString();
-  return { plain, ansi };
+const screen = (...flags) => { try { return tmux(["capture-pane", "-t", sessionName, ...flags, "-p"]).toString(); } catch { return ""; } };
+
+/** The screen once it shows `ready` and has stopped changing. A fixed wait failed whenever the machine was busy. */
+async function capture(ready = "● ok") {
+  const deadline = Date.now() + 40_000;
+  let last = "";
+  let still = 0;
+  while (Date.now() < deadline && still < 4) {
+    await sleep(300);
+    const now = screen("-e");
+    still = now === last && now.includes(ready) ? still + 1 : 0;
+    last = now;
+  }
+  return { plain: screen(), ansi: screen("-e") };
 }
 
 function stopPi() { try { tmux(["kill-session", "-t", sessionName]); } catch {} }
@@ -164,9 +173,9 @@ try {
 
   // 2. /prismantis slash command shows the help text.
   startPi("--use-theme prismantis-nord");
-  await sleep(2500);
+  await capture();
   tmux(["send-keys", "-t", sessionName, "/prismantis", "Enter"]);
-  const second = await capture();
+  const second = await capture("Commands:");
   if (!second.plain.includes("prismantis for pi")) fail("/prismantis command", "help header 'prismantis for pi' not shown");
   else if (!second.plain.includes("Commands:") || !second.plain.includes("Figure blocks:")) fail("/prismantis command", "help body missing Commands:/Figure blocks:");
   else if (!second.plain.includes("Installed:") || !second.plain.includes("morning-haze")) fail("/prismantis command", "help missing installed theme list");
@@ -200,6 +209,28 @@ try {
       pass("framed message style", "rounded frames rendered (borderAccent user + border assistant, no bg fill)");
     }
     stopPi();
+  }
+
+  // 3b. Regular (non-fullscreen) mode: clicks never reach pi, so no dead buttons, and links show where they lead.
+  if (patchedPi) {
+    const dir = join(work, "agent-regular");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ tuiMode: "regular" }));
+    const regularSession = join(work, "regular-session.jsonl");
+    const withLink = structuredClone(session.assistant);
+    withLink.message.content[0].text += "\nSee [the docs](https://example.com/regular).\n";
+    writeFileSync(regularSession, [session.header, session.user, withLink].map((o) => JSON.stringify(o)).join("\n") + "\n");
+    try { tmux(["kill-session", "-t", sessionName]); } catch {}
+    tmux([
+      "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "75",
+      `${piCmd} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${dir} -e ${extPath} --theme ${themesDir} --use-theme prismantis-nord --session ${regularSession}`,
+    ]);
+    const regular = await capture("https://example.com/regular");
+    stopPi();
+    if (!/● ok/.test(regular.plain) || !/── bash/.test(regular.plain)) fail("regular mode", "session did not render");
+    else if (/⧉/.test(regular.plain) || /pi-(copy|html|png):/.test(regular.ansi)) fail("regular mode", "buttons that nothing handles are drawn");
+    else if (!regular.plain.includes("(https://example.com/regular)")) fail("regular mode", "link target is not shown");
+    else pass("regular mode", "no dead buttons, link targets shown");
   }
 
   // 4. ToolUse styles: bar (default), classic (dot + tree), framed (box), card (solid bg).
@@ -268,7 +299,7 @@ try {
         "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "40",
         `${piCmd} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${dir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${toolSessionPath}`,
       ]);
-      const res = await capture();
+      const res = await capture("--verbose");
       stopPi();
       return res;
     };

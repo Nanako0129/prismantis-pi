@@ -115,7 +115,7 @@ node scripts/build-themes.mjs
 
 ```bash
 node --test tests/*.test.mjs
-node tests/e2e.mjs            # real pi 1.10.0 in tmux, offline replay session
+node tests/e2e.mjs            # real pi in tmux, offline replay session
 ```
 
 (On Node v24.21.0 a bare directory argument is treated as a module path, so use the glob form.)
@@ -134,7 +134,7 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 
 ## Patched pi (core patches) and automatic releases
 
-`patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.10.0):
+`patches/pi.patch` patches upstream `@earendil-works/pi-coding-agent` (v1.11.0):
 
 - assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on custom/summary cards or `figure` blocks)
 - `/settings` → **Tool style** supports borderless `bar` (default, left status `▌`), `classic` (`●` blinking running dot + `  ⎿  ` tree), `framed`, and `card` tool execution presentations, with shell command/flag highlighting
@@ -143,21 +143,25 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 - banner headings (`┏━┓` H1 box, `━━━` H2 underline, no `### ` prefix on H3+), `•`/`◦` bullets, `[✓]` task strikethrough + progress bar, and inline number/path/emphasis highlighting
 - `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree once the art stops changing and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
 - extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
-- GitHub alert blockquotes (`> [!NOTE]` etc.) are rendered by prismantis-pi
+- when that renderer cannot draw a diagram, pi's built-in one gets a try; `markdown.mermaid` (`off`, `final`, `streaming`) applies to both
+- GitHub alert blockquotes (`> [!NOTE]` etc.) get a colored `▌` bar and title, and keep the lists, links and code inside them (on stock pi the extension draws them as plain rows)
+- in `regular` TUI mode, where clicks never reach pi, the `pi-*:` buttons are not drawn (Orca's `▣ open` stays) and link targets are printed unless the terminal reports OSC8 support
 - `pi --version` reports `<version> (prismantis)`
 
 ### Build locally
 
 ```bash
-bash scripts/build-pi-release.sh --version 1.10.0 --out work/dist
-# => work/dist/prismantis-pi-coding-agent-1.10.0.tgz
+bash scripts/build-pi-release.sh --version 1.11.0 --out work/dist
+# => work/dist/prismantis-pi-coding-agent-1.11.0.tgz
 ```
 
 ### Automatic releases (GitHub Actions)
 
 - `.github/workflows/watch-pi-release.yml` — every 15 min / on push: checks the newest
   `@earendil-works/pi-coding-agent` npm dist-tag version, checks whether a patched release exists and is
-  current, preflights `patches/pi.patch` against that upstream tag, then dispatches `patch-pi.yml`.
+  current, preflights `patches/pi.patch` against that upstream tag, then dispatches `patch-pi.yml`. After two
+  failed builds of the same version from the same commit within 24 hours it waits for a new commit or for that day
+  to pass; run `patch-pi.yml` by hand to retry sooner.
 - `.github/workflows/patch-pi.yml` — builds the patched npm tarball on ubuntu, runs unit tests and
   tmux E2E against the packed tarball, generates `checksums.txt`/`metadata.txt`, attests build
   provenance, and publishes a GitHub release (`v<upstream>` or `v<upstream>-N` rebuild suffix).
@@ -176,6 +180,7 @@ also calls `update.sh --hook` from `session_start` (throttled hourly, detached) 
 calico-claude's SessionStart hook. The updater self-heals an official npm overwrite (missing
 `(prismantis)` marker) on its next run. When the installed pi is newer than the latest patched release,
 it keeps that version until a patched release catches up; `update.sh --force` installs the patched one anyway.
+When an install fails halfway, it puts the previously installed release back from its cached tarball.
 
 ### Watchers / auto-repair
 
@@ -190,7 +195,7 @@ it keeps that version until a patched release catches up; `update.sh --force` in
 
 ```bash
 node --test tests/*.test.mjs
-PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 15 checks vs stock 7
+PI_BIN=/path/to/patched/pi node tests/e2e.mjs   # 16 checks vs stock 7
 ```
 
 ## Acknowledgements
