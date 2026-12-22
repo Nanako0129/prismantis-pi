@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const piBin = process.env.PI_BIN || "pi";
+// pi runs with the real HOME, so keep the extension from starting an installed auto-updater.
+const piCmd = `env PRISMANTIS_PI_NO_UPDATE=1 ${piBin}`;
 const extPath = join(root, "extensions", "prismantis.ts");
 const themesDir = join(root, "themes");
 let patchedPi = false;
@@ -84,7 +86,7 @@ function startPi(extraArgs) {
   try { tmux(["kill-session", "-t", sessionName]); } catch {}
   const args = [
     "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "65",
-    `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${agentDir} -e ${extPath} --theme ${themesDir} --session ${sessionPath} ${extraArgs}`,
+    `${piCmd} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${agentDir} -e ${extPath} --theme ${themesDir} --session ${sessionPath} ${extraArgs}`,
   ];
   tmux(args);
 }
@@ -179,7 +181,7 @@ try {
     try { tmux(["kill-session", "-t", sessionName]); } catch {}
     tmux([
       "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "65",
-      `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${framedDir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${sessionPath}`,
+      `${piCmd} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${framedDir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${sessionPath}`,
     ]);
     const framed = await capture();
     const lines = framed.ansi.split("\n");
@@ -264,7 +266,7 @@ try {
       try { tmux(["kill-session", "-t", sessionName]); } catch {}
       tmux([
         "new-session", "-d", "-s", sessionName, "-x", "110", "-y", "40",
-        `${piBin} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${dir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${toolSessionPath}`,
+        `${piCmd} --no-extensions --no-skills --no-prompt-templates --no-context-files --agent-dir ${dir} -e ${extPath} --theme ${themesDir} --use-theme morning-haze --session ${toolSessionPath}`,
       ]);
       const res = await capture();
       stopPi();

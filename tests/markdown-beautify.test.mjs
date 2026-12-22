@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,6 +26,8 @@ let stripTerminalSequences;
 let FramedBox;
 let BarBox;
 let ClassicToolShell;
+let resolvePayloadLink;
+let artPngPath;
 if (tuiEntry) {
   const mod = await import(pathToFileURL(tuiEntry).href);
   const helpers = await import(pathToFileURL(join(dirname(tuiEntry), "components", "prismantis-markdown.js")).href).catch(
@@ -32,9 +36,16 @@ if (tuiEntry) {
   if (helpers && mod.Markdown) {
     Markdown = mod.Markdown;
     stripTerminalSequences = mod.stripTerminalSequences;
+    resolvePayloadLink = mod.resolvePayloadLink;
   }
-  const framedBoxPath = join(dirname(dirname(dirname(tuiEntry))), "coding-agent/dist/modes/interactive/components/framed-box.js");
-  if (existsSync(framedBoxPath)) {
+  // The installed package holds pi-tui in its own node_modules; the source tree has them side by side.
+  const codingDist = [
+    resolve(dirname(tuiEntry), "../../../../dist"),
+    resolve(dirname(tuiEntry), "../../coding-agent/dist"),
+  ].find((dir) => existsSync(join(dir, "modes/interactive/components/framed-box.js")));
+  if (codingDist) {
+    const framedBoxPath = join(codingDist, "modes/interactive/components/framed-box.js");
+    artPngPath = join(codingDist, "utils/art-png.js");
     const fb = await import(pathToFileURL(framedBoxPath).href);
     FramedBox = fb.FramedBox;
     BarBox = fb.BarBox;
@@ -101,6 +112,10 @@ const renderPlain = (md, width = 80, opts = {}, defaultTextStyle) => {
   const plain = raw.map((l) => stripTerminalSequences(l).trimEnd());
   return { raw, plain };
 };
+
+const decode = (url) => Buffer.from(url.slice(url.indexOf(":") + 1), "base64url").toString("utf8");
+const payloads = (line, scheme) =>
+  [...line.matchAll(new RegExp(`\\x1b\\]8;;(${scheme}:[^\\x07\\x1b]+)`, "g"))].map((m) => decode(resolvePayloadLink(m[1])));
 
 test("banner headings draw H1 box, H2 underline, and drop ### prefix on H3+", { skip: !Markdown }, () => {
   const { raw, plain } = renderPlain("# Main\n\n## Sub\n\n### Third\n\n#### Fourth\n", 60);
@@ -180,13 +195,79 @@ test("tables use double-line header rule, alignment, <br> breaks, rich HTML, fen
   // Verify pi-html link and fenced art
   const btnLine = raw[0];
   assert.ok(btnLine.includes("pi-html:"));
-  const htmlMatch = /pi-html:([A-Za-z0-9_-]+)/.exec(btnLine);
-  const htmlPayload = JSON.parse(Buffer.from(htmlMatch[1], "base64url").toString("utf8"));
+  const htmlPayload = JSON.parse(payloads(btnLine, "pi-html")[0]);
   assert.ok(htmlPayload.html.includes('style="text-align:right"'));
   assert.ok(htmlPayload.text.includes("unit fast") && !htmlPayload.text.includes("<br>"));
-  const artMatch = /pi-copy:([A-Za-z0-9_-]+)/g;
-  const payloads = [...btnLine.matchAll(artMatch)].map((m) => Buffer.from(m[1], "base64url").toString("utf8"));
-  assert.ok(payloads.some((p) => p.startsWith("```\n┌") && p.endsWith("\n```")));
+  assert.ok(payloads(btnLine, "pi-copy").some((p) => p.startsWith("```\n┌") && p.endsWith("\n```")));
+});
+
+test("unsigned percentages are levels, not changes: no trend line and no good/bad color", { skip: !Markdown }, () => {
+  const md = "| File | Coverage |\n|---|---|\n| a.ts | 85% |\n| b.ts | 92% |\n| c.ts | 40% |\n";
+  const { raw, plain } = renderPlain(md, 80);
+  assert.ok(!plain.some((l) => l.includes("trend:")));
+  assert.ok(!raw.some((l) => l.includes(`${SGR_MAP.OK}85%`) || l.includes(`${SGR_MAP.ERR}85%`)));
+});
+
+test("buttons stay clickable for large blocks and keep links short", { skip: !resolvePayloadLink }, () => {
+  const code = Array.from({ length: 900 }, (_, i) => `const value${i} = ${i};`).join("\n");
+  const m = new Markdown(`\`\`\`ts\n${code}\n\`\`\`\n`, 0, 0, makeTheme());
+  const raw = m.render(80);
+  assert.ok(raw[0].includes("\x1b]8;;pi-copy:#"));
+  assert.ok(Math.max(...raw.map((l) => l.length)) < 1000);
+  assert.deepEqual(payloads(raw[0], "pi-copy"), [code]);
+
+  const rows = Array.from({ length: 120 }, (_, i) => `| row ${i} | some longer cell text ${i} |`).join("\n");
+  const table = new Markdown(`| A | B |\n|---|---|\n${rows}\n`, 0, 0, makeTheme());
+  const buttons = table.render(80)[0];
+  assert.equal(payloads(buttons, "pi-copy").length, 2);
+  assert.ok(JSON.parse(payloads(buttons, "pi-html")[0]).text.includes("row 119"));
+});
+
+test("payload links follow the text on screen: stable while shown, gone soon after being replaced", { skip: !resolvePayloadLink }, (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const linkOf = (lines) => /\x1b\]8;;(pi-copy:#[\d-]+)/.exec(lines.join("\n"))?.[1];
+  const m = new Markdown("```js\nfirst()\n```\n", 0, 0, makeTheme());
+  const other = new Markdown("```js\nother()\n```\n", 0, 0, makeTheme());
+  const first = linkOf(m.render(80));
+  const otherLink = linkOf(other.render(80));
+  assert.notEqual(first, otherLink);
+  m.setText("```js\nfirst()\n```\n\nmore text\n");
+  assert.equal(linkOf(m.render(60)), first);
+  m.setText("```js\nsecond()\n```\n");
+  assert.deepEqual(payloads(m.render(80)[0], "pi-copy"), ["second()"]);
+  // A render can land between mouse press and release, so the pressed link still resolves for a moment.
+  assert.equal(decode(resolvePayloadLink(first)), "first()");
+  t.mock.timers.tick(3000);
+  assert.equal(resolvePayloadLink(first), undefined);
+  assert.equal(decode(resolvePayloadLink(otherLink)), "other()");
+  assert.equal(resolvePayloadLink("https://example.com/#1-1"), "https://example.com/#1-1");
+});
+
+test("payload links written by extensions are shortened, and only shown art is prefetched", { skip: !resolvePayloadLink }, () => {
+  const b64 = (s) => Buffer.from(s, "utf8").toString("base64url");
+  const calls = [];
+  const theme = {
+    ...makeTheme(),
+    artPng: { fileUrl: (url) => `file:///art/${url.length}.png#L1`, prefetch: (urls, owner) => calls.push({ urls, owner }) },
+  };
+  const art = (body) =>
+    `\`\x1b]8;;pi-copy:${b64(body)}\x07art\x1b]8;;\x07 \x1b]8;;pi-png:${b64(body)}\x07png\x1b]8;;\x07 \x1b]8;;pi-png-open:${b64(body)}\x07open\x1b]8;;\x07\``;
+  const big = "x".repeat(20000);
+  const m = new Markdown(art("draft"), 0, 0, theme);
+  m.render(80);
+  m.setText(art(big));
+  const line = m.render(80)[0];
+  assert.ok(line.length < 1000);
+  assert.deepEqual(payloads(line, "pi-copy"), [big]);
+  assert.ok(line.includes("\x1b]8;;file:///art/"));
+  assert.ok(!line.includes("pi-png-open"));
+  assert.deepEqual(calls.at(-1), { urls: [`pi-png:${b64(big)}`], owner: m });
+  for (const text of ["plain", "still plain", ""]) {
+    m.setText(text);
+    m.render(80);
+  }
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.at(-1), { urls: [], owner: m });
 });
 
 test("FramedBox, BarBox, and ClassicToolShell wrap content and forward mouse coordinates", { skip: !FramedBox }, () => {
@@ -232,4 +313,129 @@ test("FramedBox, BarBox, and ClassicToolShell wrap content and forward mouse coo
   assert.deepEqual(clicks.at(-1), { tagName: "call", x: 2, y: 0, width: 18, height: 1 });
   classic.handleMouse({ type: "click", button: "left", x: 8, y: 1, width: 20, height: 2 });
   assert.deepEqual(clicks.at(-1), { tagName: "res", x: 3, y: 0, width: 15, height: 1 });
+});
+
+test("tool frames return the same lines until the child, width, or color changes", { skip: !FramedBox }, () => {
+  let lines = ["one", "two"];
+  let color = "A";
+  const child = { invalidate() {}, render: () => lines };
+  const paint = (s) => `${color}${s}`;
+  const container = { children: [{ invalidate() {}, render: () => ["call"] }, child], invalidate() {} };
+  container.children[0].render = ((call) => () => call)(["call"]);
+  const shells = {
+    framed: () => new FramedBox(child, paint, 1),
+    bar: () => new BarBox(child, paint),
+    classic: () => new ClassicToolShell(container, () => paint("●"), paint),
+  };
+  for (const [name, make] of Object.entries(shells)) {
+    lines = ["one", "two"];
+    color = "A";
+    const shell = make();
+    const first = shell.render(30);
+    assert.equal(shell.render(30), first, `${name}: unchanged`);
+    const steps = [
+      () => { lines = ["one", "two", "three"]; },
+      () => { color = "B"; },
+      () => { lines = []; },
+      () => { lines = ["back"]; },
+    ];
+    for (const step of steps) {
+      step();
+      for (const width of [30, 44]) assert.deepEqual(shell.render(width), make().render(width), `${name}: after a change`);
+    }
+  }
+});
+
+test("art PNG payloads never choose the output file and keep emoji intact", { skip: !artPngPath }, async () => {
+  const { exportArtPng, pngAsciiJson } = await import(pathToFileURL(artPngPath).href);
+  const text = "😀 𠮷 中文 ✓ é";
+  const ascii = pngAsciiJson(JSON.stringify(text));
+  assert.match(ascii, /^[\x20-\x7e]+$/);
+  assert.equal(JSON.parse(ascii), text);
+
+  const dir = mkdtempSync(join(tmpdir(), "prismantis-art-"));
+  try {
+    const payload = Buffer.from(JSON.stringify({ lines: ["x"], columns: 1, output: join(dir, "victim.txt") })).toString("base64url");
+    const ok = await new Promise((done) => exportArtPng(`pi-png:${payload}`, undefined, done, { fileOnly: true }));
+    assert.equal(ok, false);
+    const broken = `pi-png:${Buffer.from("null").toString("base64url")}`;
+    assert.equal(await new Promise((done) => exportArtPng(broken, join(dir, "a.png"), done, { fileOnly: true })), false);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const inOrcaDir = (body) => {
+  const dir = mkdtempSync(join(tmpdir(), "prismantis-art-"));
+  try {
+    const script = `
+      import { existsSync, readdirSync, utimesSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
+      const { prefetchArtPngs, ensureArtPng, artPngFilePath } = await import(${JSON.stringify(pathToFileURL(artPngPath).href)});
+      const { Markdown } = await import(${JSON.stringify(pathToFileURL(tuiEntry).href)});
+      const png = (text) => "pi-png:" + Buffer.from(JSON.stringify({ lines: [text], columns: 8 })).toString("base64url");
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const arts = () => readdirSync(".prismantis-pi").filter((name) => name.endsWith(".png"));
+      const out = {};
+      ${body}
+      console.log(JSON.stringify(out));`;
+    const env = { ...process.env, ORCA_WORKTREE_ID: "test" };
+    delete env.ORCA_WORKSPACE_ROOT;
+    const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const orcaTest = { skip: !artPngPath || process.platform !== "darwin" };
+
+test("streaming exports finished art while text still arrives, and skips drafts", orcaTest, () => {
+  const out = inOrcaDir(`
+    const owner = {};
+    const end = Date.now() + 2000;
+    for (let i = 0; Date.now() < end; i++) {
+      prefetchArtPngs([png("done"), png("draft " + i)], owner);
+      await sleep(20);
+    }
+    out.during = existsSync(artPngFilePath(png("done")));
+    out.duringCount = arts().length;
+    prefetchArtPngs([png("done"), png("final")], owner);
+    await sleep(2000);
+    out.final = existsSync(artPngFilePath(png("final")));
+    out.count = arts().length;
+    out.ignored = existsSync(".prismantis-pi/.gitignore");`);
+  assert.deepEqual(out, { during: true, duringCount: 1, final: true, count: 2, ignored: true });
+});
+
+test("pruning keeps art this session uses, and a click renders a missing PNG", orcaTest, () => {
+  const out = inOrcaDir(`
+    mkdirSync(".prismantis-pi");
+    const old = new Date(Date.now() - 8 * 86400000), older = new Date(Date.now() - 9 * 86400000);
+    for (let i = 0; i < 205; i++) {
+      const file = ".prismantis-pi/art-" + i.toString(16).padStart(10, "0") + ".png";
+      writeFileSync(file, ""); utimesSync(file, old, old);
+    }
+    const used = artPngFilePath(png("used"));
+    writeFileSync(used, ""); utimesSync(used, older, older);
+    writeFileSync(".prismantis-pi/mine.png", ""); utimesSync(".prismantis-pi/mine.png", older, older);
+    const owner = {};
+    prefetchArtPngs([png("used"), png("new")], owner);
+    await sleep(2500);
+    out.used = existsSync(used);
+    out.mine = existsSync(".prismantis-pi/mine.png");
+    out.count = arts().length;
+    unlinkSync(used);
+    prefetchArtPngs([png("used")], owner);
+    await sleep(700);
+    out.redrawn = existsSync(used);
+    const theme = new Proxy({}, { get: (_t, key) => (key === "artPng" ? { fileUrl: () => undefined, prefetch() {} } : key === "prismantis" || key === "highlightCode" || key === "resolveLink" || key === "codeBlockIndent" ? undefined : (s) => s) });
+    const shown = new Markdown("\`\\x1b]8;;" + png("used") + "\\x07png\\x1b]8;;\\x07\`", 0, 0, theme);
+    shown.render(40);
+    shown.setText("replaced between mouse press and release");
+    shown.render(40);
+    unlinkSync(used);
+    out.ok = await new Promise((done) => ensureArtPng(used, done));
+    out.rendered = existsSync(used);`);
+  assert.deepEqual(out, { used: true, mine: true, count: 201, redrawn: true, ok: true, rendered: true });
 });

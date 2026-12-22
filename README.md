@@ -34,7 +34,7 @@ Code blocks get syntax highlighting and `⧉ copy` (`pi-copy:` OSC8 links copy d
 
 ### Orca `▣ open` viewer
 
-Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside the worktree and linked via `file://…#L1`. `⌘`-clicking `▣ open` opens the PNG in Orca's split image viewer on desktop (or previews locally on paired/mobile clients).
+Inside Orca, art PNGs are prefetched to `.prismantis-pi/art-<hash>.png` inside the worktree (once the art stops changing; the directory ignores itself in git and drops files beyond the newest 200 that have not been used for a week) and linked via `file://…#L1`. `⌘`-clicking `▣ open` opens the PNG in Orca's split image viewer on desktop (or previews locally on paired/mobile clients).
 
 ![Orca split view with terminal and image viewer](docs/images/06-orca-open-viewer.png)
 
@@ -138,10 +138,10 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 
 - assistant text replies sit on a full-width `toolPendingBg` background card (`thinking` keeps the default background), or switch `/settings` → **Message style** to `framed` for borderless rounded frames (`borderAccent` on user prompts, `border` on assistant replies, and no background fill on custom/summary cards or `figure` blocks)
 - `/settings` → **Tool style** supports borderless `bar` (default, left status `▌`), `classic` (`●` blinking running dot + `  ⎿  ` tree), `framed`, and `card` tool execution presentations, with shell command/flag highlighting
-- markdown links always emit OSC8 links; code blocks get a `── <lang>` header with `⧉ copy`, line numbers (`>= 10` lines), and shell command/flag coloring; tables get colored double-line (`╞═╪═╡`) headers, column alignment, `<br>` cell breaks, smart Status/Test/Benchmark/Schema coloring, `⧉ md`, fenced `⧉ art`, and rich HTML+TSV `⧉ html`
-- `pi-copy:` and `pi-html:` OSC8 links are handled by pi itself (clicking copies text or rich HTML+TSV to the clipboard)
+- markdown links that resolve to a URL or file always emit OSC8 links, also when the terminal does not report support; code blocks get a `── <lang>` header with `⧉ copy`, line numbers (`>= 10` lines), and shell command/flag coloring; tables get colored double-line (`╞═╪═╡`) headers, column alignment, `<br>` cell breaks, smart Status/Test/Benchmark/Schema coloring, `⧉ md`, fenced `⧉ art`, and rich HTML+TSV `⧉ html`
+- `pi-copy:` and `pi-html:` OSC8 links are handled by pi itself (clicking copies text or rich HTML+TSV to the clipboard); the link carries a short id, so block size does not matter
 - banner headings (`┏━┓` H1 box, `━━━` H2 underline, no `### ` prefix on H3+), `•`/`◦` bullets, `[✓]` task strikethrough + progress bar, and inline number/path/emphasis highlighting
-- `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree as soon as the art renders and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
+- `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree once the art stops changing and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
 - extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
 - GitHub alert blockquotes (`> [!NOTE]` etc.) are rendered by prismantis-pi
 - `pi --version` reports `<version> (prismantis)`

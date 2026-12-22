@@ -580,10 +580,10 @@ index a49df0b..f329df7 100644
  		const label = theme.fg("customMessageLabel", `\x1b[1m[${this.message.customType}]\x1b[22m`);
 diff --git a/packages/coding-agent/src/modes/interactive/components/framed-box.ts b/packages/coding-agent/src/modes/interactive/components/framed-box.ts
 new file mode 100644
-index 0000000..cd0736f
+index 0000000..992ed96
 --- /dev/null
 +++ b/packages/coding-agent/src/modes/interactive/components/framed-box.ts
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,279 @@
 +import {
 +	type Component,
 +	type TuiMouseEvent,
@@ -604,6 +604,9 @@ index 0000000..cd0736f
 +	private paddingX: number;
 +	private lastWidth = -1;
 +	private lastInnerLines: readonly string[] = [];
++	// Frame for the child lines it was built from. An unchanged child returns the same array, so this must too:
++	// parents compare arrays by identity to skip unchanged tools. The border sample catches theme changes.
++	private frame?: { source: readonly string[]; width: number; leftBorder: string; lines: readonly string[] };
 +
 +	constructor(child: Component, borderColor: (text: string) => string, paddingX = 1) {
 +		this.child = child;
@@ -651,11 +654,13 @@ index 0000000..cd0736f
 +		this.lastWidth = contentWidth;
 +		this.lastInnerLines = innerLines;
 +		if (innerLines.length === 0) {
-+			return [];
++			return innerLines;
 +		}
-+		const horiz = "─".repeat(width - 2);
 +		const pad = " ".repeat(this.paddingX);
 +		const leftBorder = this.borderColor("│") + pad;
++		const frame = this.frame;
++		if (frame?.source === innerLines && frame.width === width && frame.leftBorder === leftBorder) return frame.lines;
++		const horiz = "─".repeat(width - 2);
 +		const rightBorder = this.borderColor("│");
 +		const result: string[] = [this.borderColor(`╭${horiz}╮`)];
 +		for (const rawLine of innerLines) {
@@ -666,6 +671,7 @@ index 0000000..cd0736f
 +			result.push(`${leftBorder}${line}\x1b[0m${rightPad}${rightBorder}`);
 +		}
 +		result.push(this.borderColor(`╰${horiz}╯`));
++		this.frame = { source: innerLines, width, leftBorder, lines: result };
 +		return result;
 +	}
 +}
@@ -678,6 +684,8 @@ index 0000000..cd0736f
 +	private barColor: (text: string) => string;
 +	private lastWidth = -1;
 +	private lastInnerLines: readonly string[] = [];
++	// See FramedBox.frame.
++	private frame?: { source: readonly string[]; bar: string; lines: readonly string[] };
 +
 +	constructor(child: Component, barColor: (text: string) => string) {
 +		this.child = child;
@@ -715,10 +723,13 @@ index 0000000..cd0736f
 +		this.lastWidth = contentWidth;
 +		this.lastInnerLines = innerLines;
 +		if (innerLines.length === 0) {
-+			return [];
++			return innerLines;
 +		}
 +		const bar = this.barColor("▌") + " ";
-+		return innerLines.map((line) => `${bar}${line}\x1b[0m`);
++		if (this.frame?.source === innerLines && this.frame.bar === bar) return this.frame.lines;
++		const lines = innerLines.map((line) => `${bar}${line}\x1b[0m`);
++		this.frame = { source: innerLines, bar, lines };
++		return lines;
 +	}
 +}
 +
@@ -739,6 +750,15 @@ index 0000000..cd0736f
 +	private getDot: () => string;
 +	private dim: (text: string) => string;
 +	private spans: ChildSpan[] = [];
++	// See FramedBox.frame. `spans` always belongs to this frame.
++	private frame?: {
++		children: readonly Component[];
++		sources: readonly (readonly string[])[];
++		width: number;
++		dotPrefix: string;
++		branchLead: string;
++		lines: readonly string[];
++	};
 +
 +	constructor(
 +		container: { children: readonly Component[]; invalidate(): void },
@@ -752,6 +772,7 @@ index 0000000..cd0736f
 +
 +	invalidate(): void {
 +		this.spans = [];
++		this.frame = undefined;
 +		this.container.invalidate();
 +	}
 +
@@ -775,6 +796,7 @@ index 0000000..cd0736f
 +		const children = this.container.children;
 +		if (children.length === 0) {
 +			this.spans = [];
++			this.frame = undefined;
 +			return [];
 +		}
 +
@@ -785,13 +807,25 @@ index 0000000..cd0736f
 +		const dotPrefix = `${this.getDot()} `;
 +		const branchLead = this.dim("  ⎿  ");
 +		const branchPad = "     ";
++		const sources = children.map((child, i) => child.render(i === 0 ? callWidth : resultWidth));
++		const frame = this.frame;
++		if (
++			frame &&
++			frame.width === width &&
++			frame.dotPrefix === dotPrefix &&
++			frame.branchLead === branchLead &&
++			frame.children.length === children.length &&
++			children.every((child, i) => child === frame.children[i] && sources[i] === frame.sources[i])
++		) {
++			return frame.lines;
++		}
 +
 +		let isFirstResultLine = true;
 +		for (let i = 0; i < children.length; i++) {
 +			const child = children[i]!;
 +			const isCall = i === 0;
 +			const w = isCall ? callWidth : resultWidth;
-+			const rawLines = child.render(w);
++			const rawLines = sources[i]!;
 +			if (rawLines.length === 0) continue;
 +
 +			// Drop leading blank lines on result children (some renderers prepend Spacer(1) or "\n" for Box).
@@ -825,6 +859,7 @@ index 0000000..cd0736f
 +		}
 +
 +		this.spans = spans;
++		this.frame = { children: [...children], sources, width, dotPrefix, branchLead, lines };
 +		return lines;
 +	}
 +}
@@ -1511,14 +1546,14 @@ index 114d7c1..95dad51 100644
  			chatRestoredBeforeSessionStart = true;
  		};
 diff --git a/packages/coding-agent/src/modes/interactive/theme/theme.ts b/packages/coding-agent/src/modes/interactive/theme/theme.ts
-index 54be87f..755ba00 100644
+index 54be87f..bab9ead 100644
 --- a/packages/coding-agent/src/modes/interactive/theme/theme.ts
 +++ b/packages/coding-agent/src/modes/interactive/theme/theme.ts
 @@ -26,6 +26,7 @@ import chalk from "chalk";
  import { getCustomThemesDir, getThemesDir } from "../../../config.ts";
  import type { SourceInfo } from "../../../core/source-info.ts";
  import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts";
-+import { artPngFileUrl, isOrcaSession, prefetchArtPng } from "../../../utils/art-png.ts";
++import { artPngFileUrl, isOrcaSession, prefetchArtPngs } from "../../../utils/art-png.ts";
  import { getHighlightLanguageCount, highlight, supportsLanguage } from "../../../utils/syntax-highlight.ts";
  import { stripBom } from "../../../utils/text.ts";
  import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
@@ -1528,7 +1563,7 @@ index 54be87f..755ba00 100644
  		heading: (text: string) => theme.fg("mdHeading", text),
 +		artPng: {
 +			fileUrl: (payloadUrl) => (isOrcaSession() ? artPngFileUrl(payloadUrl) : undefined),
-+			prefetch: (payloadUrl) => prefetchArtPng(payloadUrl),
++			prefetch: (payloadUrls, owner) => prefetchArtPngs(payloadUrls, owner),
 +		},
  		link: (text: string) => theme.fg("mdLink", text),
  		linkUrl: (text: string) => theme.fg("mdLinkUrl", text),
@@ -1569,16 +1604,17 @@ index 54be87f..755ba00 100644
  }
  
 diff --git a/packages/coding-agent/src/modes/interactive/tui-renderer.ts b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
-index 6487c1c..9083725 100644
+index 6487c1c..6d635c6 100644
 --- a/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 +++ b/packages/coding-agent/src/modes/interactive/tui-renderer.ts
 @@ -1,10 +1,14 @@
 +import { spawn } from "node:child_process";
 +import { fileURLToPath } from "node:url";
  import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
- import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
+-import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
 -import { copyToClipboard } from "../../utils/clipboard.ts";
-+import { artPngFilePath, exportArtPng, isOrcaSession, orcaRepoRoot } from "../../utils/art-png.ts";
++import { ProcessTerminal, resolvePayloadLink, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
++import { artPngFilePath, ensureArtPng, exportArtPng, isOrcaSession, orcaRepoRoot } from "../../utils/art-png.ts";
 +import { copyHtmlToClipboard, copyToClipboard } from "../../utils/clipboard.ts";
  import { openBrowser } from "../../utils/open-browser.ts";
  import { keyDisplayText } from "./components/keybinding-hints.ts";
@@ -1604,12 +1640,17 @@ index 6487c1c..9083725 100644
  			searchMatchStyle: (text) => theme.underline(styleSearchMatch(text)),
  			searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(styleSearchMatch(text))),
  			searchNavigationButtonStyle: (text, hovered) => (hovered ? theme.underline(text) : text),
-@@ -32,7 +43,53 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -32,7 +43,58 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				const label = ` ↓ Jump to latest message${shortcut ? ` · ${shortcut}` : ""} `;
  				return theme.bg("selectedBg", theme.fg("text", label));
  			},
 -			openUrl: openBrowser,
-+			openUrl: (url) => {
++			openUrl: (link) => {
++				const url = resolvePayloadLink(link);
++				if (url === undefined) {
++					screen?.flash("Copy failed");
++					return;
++				}
 +				if (url.startsWith("pi-png:")) {
 +					exportArtPng(url, undefined, (ok) => screen?.flash(ok ? "Copied as image" : "Copy failed"));
 +					return;
@@ -1651,7 +1692,7 @@ index 6487c1c..9083725 100644
 +				if (url.startsWith("file:") && isOrcaSession()) {
 +					let filePath: string;
 +					try { filePath = fileURLToPath(url.replace(/#.*$/, "")); } catch { openBrowser(url); return; }
-+					openInOrca(filePath);
++					ensureArtPng(filePath, (ok) => (ok ? openInOrca(filePath) : screen?.flash("Open failed")));
 +					return;
 +				}
 +				openBrowser(url);
@@ -1659,7 +1700,7 @@ index 6487c1c..9083725 100644
  			onRightClickPaste: options.onRightClickPaste,
  			copyOnSelect: options.fullscreenCopyOnSelect,
  			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
-@@ -45,6 +102,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
+@@ -45,6 +107,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScr
  				}
  			},
  		});
@@ -1669,15 +1710,15 @@ index 6487c1c..9083725 100644
  }
 diff --git a/packages/coding-agent/src/utils/art-png.ts b/packages/coding-agent/src/utils/art-png.ts
 new file mode 100644
-index 0000000..70b90ef
+index 0000000..476276b
 --- /dev/null
 +++ b/packages/coding-agent/src/utils/art-png.ts
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,241 @@
 +import { spawn } from "node:child_process";
 +import { createHash } from "node:crypto";
-+import { existsSync, mkdirSync } from "node:fs";
-+import { join, sep } from "node:path";
-+import { colorToHex, visibleWidth } from "@earendil-works/pi-tui";
++import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
++import { dirname, join, sep } from "node:path";
++import { clickablePayloadUrls, colorToHex, visibleWidth } from "@earendil-works/pi-tui";
 +import { theme } from "../modes/interactive/theme/theme.ts";
 +
 +/** Directory that holds the art PNGs: pi's cwd when it sits inside Orca's workspace root, else that root. */
@@ -1763,11 +1804,9 @@ index 0000000..70b90ef
 +	return fallback;
 +}
 +
-+function pngAsciiJson(json: string): string {
-+	return Array.from(json, (ch) => {
-+		const code = ch.charCodeAt(0);
-+		return code > 0x7e ? `\\u${code.toString(16).padStart(4, "0")}` : ch;
-+	}).join("");
++/** Escape per UTF-16 unit, so both halves of a surrogate pair survive (emoji, rare Han). */
++export function pngAsciiJson(json: string): string {
++	return json.replace(/[^\x20-\x7e]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 +}
 +
 +/** Stable on-disk PNG path for a pi-png payload URL, inside the worktree so Orca pairs/mirrors it. */
@@ -1782,29 +1821,107 @@ index 0000000..70b90ef
 +	return `file://${encodeURI(filePath)}#L1`;
 +}
 +
-+const queued = new Set<string>();
++/** Export art only once it has stayed the same this long, so a streaming table is not exported once per update. */
++const PREFETCH_SETTLE_MS = 600;
++/** After an export, the oldest art PNGs beyond this many are removed, if no session drew or reused them for a week. */
++const MAX_ART_FILES = 200;
++const ART_FILE_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
++/** Wait before trying a failed export again; art is checked on every update of its message. */
++const EXPORT_RETRY_MS = 10_000;
++/** Art an owner shows: when it was first seen, and its file once it settled. */
++type ShownArt = { since: number; filePath?: string };
++type Settling = { art: Map<string, ShownArt>; timer?: NodeJS.Timeout };
++const settling = new WeakMap<object, Settling>();
++const pending = new Set<string>();
++const retryAt = new Map<string, number>();
++const waiting: { url: string; filePath: string }[] = [];
 +let running = 0;
-+const waiting: string[] = [];
 +
-+function drain() {
-+	if (running >= 2) return;
-+	const next = waiting.shift();
-+	if (!next) return;
-+	running += 1;
-+	exportArtPng(next, artPngFilePath(next), () => {
-+		running -= 1;
-+		drain();
-+	}, { fileOnly: true });
++function pruneArtDir(dir: string): void {
++	try {
++		const files = readdirSync(dir)
++			.filter((name) => /^art-[0-9a-f]{10}\.png$/.test(name))
++			.map((name) => ({ path: join(dir, name), mtime: statSync(join(dir, name)).mtimeMs }))
++			.sort((a, b) => b.mtime - a.mtime);
++		// Files are marked as used once per session, so a session open for longer than a week also spares its own.
++		const unusedSince = Math.min(Date.now() - ART_FILE_MIN_AGE_MS, performance.timeOrigin);
++		for (const file of files.slice(MAX_ART_FILES)) {
++			if (file.mtime < unusedSince) unlinkSync(file.path);
++		}
++	} catch {}
 +}
 +
-+/** Render the art to a PNG file in the background so a tapped file:// link finds it ready. */
-+export function prefetchArtPng(url: string): void {
-+	if (process.platform !== "darwin" || !isOrcaSession() || queued.has(url)) return;
-+	queued.add(url);
-+	if (existsSync(artPngFilePath(url))) return;
-+	try { mkdirSync(join(orcaRepoRoot(), ".prismantis-pi"), { recursive: true }); } catch {}
-+	waiting.push(url);
++function ensureArtDir(dir: string): void {
++	try {
++		mkdirSync(dir, { recursive: true });
++		// Keep the directory out of the user's git status without touching their ignore files.
++		writeFileSync(join(dir, ".gitignore"), "*\n", { flag: "wx" });
++	} catch {}
++}
++
++function drain(): void {
++	while (running < 2 && waiting.length > 0) {
++		const { url, filePath } = waiting.shift()!;
++		running += 1;
++		exportArtPng(url, filePath, (ok) => {
++			running -= 1;
++			pending.delete(filePath);
++			if (ok) retryAt.delete(filePath);
++			else retryAt.set(filePath, Date.now() + EXPORT_RETRY_MS);
++			if (running === 0 && waiting.length === 0) pruneArtDir(dirname(filePath));
++			drain();
++		}, { fileOnly: true });
++	}
++}
++
++function exportSettled(state: Settling): void {
++	const now = Date.now();
++	let next = Infinity;
++	for (const [url, art] of state.art) {
++		if (art.filePath === undefined) {
++			const left = art.since + PREFETCH_SETTLE_MS - now;
++			if (left > 0) {
++				next = Math.min(next, left);
++				continue;
++			}
++			art.filePath = artPngFilePath(url);
++			// Mark a file from an earlier session as used, which keeps pruneArtDir away from it.
++			try { utimesSync(art.filePath, new Date(now), new Date(now)); } catch {}
++		}
++		if (pending.has(art.filePath) || (retryAt.get(art.filePath) ?? 0) > now || existsSync(art.filePath)) continue;
++		ensureArtDir(dirname(art.filePath));
++		pending.add(art.filePath);
++		waiting.push({ url, filePath: art.filePath });
++	}
 +	drain();
++	if (next < Infinity) {
++		state.timer = setTimeout(() => exportSettled(state), next);
++		state.timer.unref();
++	}
++}
++
++/**
++ * Render an owner's art to PNG files in the background so a tapped file:// link finds them ready. Each call lists all
++ * art the owner shows now; art that changed or disappeared since the last call before settling is never exported.
++ */
++export function prefetchArtPngs(urls: readonly string[], owner: object): void {
++	if (process.platform !== "darwin" || !isOrcaSession()) return;
++	const previous = settling.get(owner);
++	clearTimeout(previous?.timer);
++	const now = Date.now();
++	const state: Settling = { art: new Map(urls.map((url) => [url, previous?.art.get(url) ?? { since: now }])) };
++	settling.set(owner, state);
++	exportSettled(state);
++}
++
++/** Make sure the PNG behind a clicked art link exists: it may not have settled yet, or another session pruned it. */
++export function ensureArtPng(filePath: string, done: (ok: boolean) => void): void {
++	const url = existsSync(filePath)
++		? undefined
++		: clickablePayloadUrls("pi-png:").find((candidate) => artPngFilePath(candidate) === filePath);
++	if (!url) { done(true); return; }
++	ensureArtDir(dirname(filePath));
++	exportArtPng(url, filePath, done, { fileOnly: true });
 +}
 +
 +export function exportArtPng(
@@ -1818,7 +1935,9 @@ index 0000000..70b90ef
 +	try {
 +		payload = JSON.parse(Buffer.from(url.slice(url.indexOf(":") + 1), "base64url").toString("utf8"));
 +	} catch { done(false); return; }
-+	if (outputPath) payload.output = outputPath;
++	if (!payload || typeof payload !== "object") { done(false); return; }
++	// The payload can come from model output, so it never chooses the file to write.
++	payload.output = outputPath;
 +	if (options.fileOnly && !payload.output) { done(false); return; }
 +	const rows = Array.isArray(payload.lines) ? payload.lines.filter((line): line is string => typeof line === "string") : [];
 +	const columns = Number.isFinite(payload.columns) ? Number(payload.columns) : Math.max(0, ...rows.map((line) => visibleWidth(line)));
@@ -1906,10 +2025,10 @@ index 1ead2e8..d501021 100644
  		this.cache = undefined;
  		this.childLines = undefined;
 diff --git a/packages/tui/src/components/markdown.ts b/packages/tui/src/components/markdown.ts
-index b604302..2c1f2a9 100644
+index b604302..21cd63b 100644
 --- a/packages/tui/src/components/markdown.ts
 +++ b/packages/tui/src/components/markdown.ts
-@@ -1,12 +1,67 @@
+@@ -1,12 +1,76 @@
  import { Lexer, Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens, type TokensList } from "marked";
  import markedCjkFriendly from "marked-cjk-friendly";
  import { renderLatex } from "../latex.ts";
@@ -1930,6 +2049,7 @@ index b604302..2c1f2a9 100644
 +	tableTsv,
 +	TAG_LINE_RE,
 +} from "./prismantis-markdown.ts";
++import { PayloadLinks } from "./payload-links.ts";
  
  const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
  
@@ -1941,20 +2061,28 @@ index b604302..2c1f2a9 100644
 +	return "pi-html:" + Buffer.from(JSON.stringify({ html, text }), "utf8").toString("base64url");
 +}
 +
-+function copyButton(theme: MarkdownTheme, text: string, label = "⧉ copy"): string {
-+	return hyperlink(theme.codeBlockBorder(label), copyUrl(text));
++function copyButton(theme: MarkdownTheme, links: PayloadLinks, text: string, label = "⧉ copy"): string {
++	return hyperlink(theme.codeBlockBorder(label), links.shorten(copyUrl(text)));
 +}
 +
-+function copyLinks(theme: MarkdownTheme, parts: { label: string; text?: string; url?: string }[]): string {
++function copyLinks(theme: MarkdownTheme, links: PayloadLinks, parts: { label: string; text?: string; url?: string }[]): string {
 +	return parts
-+		.map((part) => hyperlink(theme.codeBlockBorder(part.label), part.url ?? copyUrl(part.text ?? "")))
++		.map((part) => {
++			const url = part.url ?? copyUrl(part.text ?? "");
++			return hyperlink(theme.codeBlockBorder(part.label), url.startsWith("pi-") ? links.shorten(url) : url);
++		})
 +		.join(" ");
 +}
 +
-+function copyLinksRow(theme: MarkdownTheme, parts: { label: string; text?: string; url?: string }[], width: number): string {
++function copyLinksRow(
++	theme: MarkdownTheme,
++	links: PayloadLinks,
++	parts: { label: string; text?: string; url?: string }[],
++	width: number,
++): string {
 +	const plain = parts.map((part) => part.label).join(" ");
 +	const pad = " ".repeat(Math.max(0, width - visibleWidth(plain)));
-+	return pad + copyLinks(theme, parts);
++	return pad + copyLinks(theme, links, parts);
 +}
 +
 +function escapeHtml(text: string): string {
@@ -1979,24 +2107,25 @@ index b604302..2c1f2a9 100644
  class MarkdownTokenizer extends Tokenizer {
  	override url(src: string): Tokens.Link | undefined {
  		const token = super.url(src);
-@@ -368,6 +423,16 @@ export interface MarkdownTheme {
+@@ -368,6 +432,17 @@ export interface MarkdownTheme {
  	resolveLink?: (href: string) => string | undefined;
  	/** Print link targets after the link text also when the terminal makes links clickable (default: false). */
  	showLinkUrls?: boolean;
 +	/**
 +	 * Art PNG bridge (Orca/patched pi): turns a `pi-png:` payload URL into a file URL the
-+	 * terminal can open cross-platform, and prefetches the PNG so that file exists.
++	 * terminal can open cross-platform, and prefetches the PNGs so those files exist.
++	 * `prefetch` gets every payload its owner currently shows and replaces that owner's earlier request.
 +	 */
 +	artPng?: {
 +		fileUrl: (payloadUrl: string) => string | undefined;
-+		prefetch: (payloadUrl: string) => void;
++		prefetch: (payloadUrls: readonly string[], owner: object) => void;
 +	};
 +	/** Prismantis formatting & semantic highlighting hooks (optional). */
 +	prismantis?: PrismantisThemeHooks;
  }
  
  export interface MarkdownOptions {
-@@ -384,6 +449,8 @@ export interface MarkdownOptions {
+@@ -384,6 +459,8 @@ export interface MarkdownOptions {
  interface InlineStyleContext {
  	applyText: (text: string) => string;
  	stylePrefix: string;
@@ -2005,7 +2134,16 @@ index b604302..2c1f2a9 100644
  }
  
  /** A top-level block of the last render, keyed by its source, reused by the next render. */
-@@ -471,7 +538,7 @@ export class Markdown implements Component {
+@@ -403,6 +480,8 @@ function defaultLinkUrl(href: string): string | undefined {
+ 
+ export class Markdown implements Component {
+ 	private text: string;
++	private readonly payloadLinks = new PayloadLinks();
++	private showsArt = false;
+ 	private paddingX: number; // Left/right padding
+ 	private paddingY: number; // Top/bottom padding
+ 	private defaultTextStyle?: DefaultTextStyle;
+@@ -471,12 +550,13 @@ export class Markdown implements Component {
  
  		// Calculate available width for content (subtract horizontal padding)
  		const contentWidth = Math.max(1, width - this.paddingX * 2);
@@ -2014,27 +2152,52 @@ index b604302..2c1f2a9 100644
  
  		// Don't render anything if there's no actual text
  		if (!text || text.trim() === "") {
-@@ -484,6 +551,19 @@ export class Markdown implements Component {
+ 			this.blocks = undefined;
+ 			const result: string[] = [];
++			this.syncPayloads(result);
+ 			// Update cache
+ 			this.cachedText = this.text;
+ 			this.cachedWidth = width;
+@@ -484,6 +564,15 @@ export class Markdown implements Component {
  			return result;
  		}
  
-+		if (this.theme.artPng) {
-+			// Orca/patched pi: open buttons carry the payload as `pi-png-open:<payload>`.
-+			// Rewrite them to a worktree `file://...#L1` link so paired/mobile clients
-+			// preview the PNG locally instead of opening it on the host.
-+			text = text.replace(/\x1b\]8;;pi-png-open:([A-Za-z0-9_-]+)\x07/g, (whole, payload: string) => {
-+				const fileUrl = this.theme.artPng?.fileUrl(`pi-png:${payload}`);
-+				if (!fileUrl) return whole;
-+				this.theme.artPng?.prefetch(`pi-png:${payload}`);
-+				return `\x1b]8;;${fileUrl}\x07`;
-+			});
-+			for (const match of text.matchAll(/pi-png:[A-Za-z0-9_-]+/g)) this.theme.artPng.prefetch(match[0]);
-+		}
++		// Extensions write the payload into the link. Orca/patched pi: `pi-png-open:` buttons become a worktree
++		// `file://...#L1` link so paired/mobile clients preview the PNG locally instead of opening it on the host; the
++		// `▣ png` button next to them carries the same payload, which is what gets prefetched below.
++		text = this.payloadLinks.shortenText(text, (url) =>
++			url.startsWith("pi-png-open:")
++				? this.theme.artPng?.fileUrl(`pi-png:${url.slice("pi-png-open:".length)}`)
++				: undefined,
++		);
 +
  		// Replace tabs with 3 spaces for consistent rendering
  		const normalizedText = text.replace(/\t/g, "   ");
  
-@@ -666,6 +746,7 @@ export class Markdown implements Component {
+@@ -532,6 +621,7 @@ export class Markdown implements Component {
+ 
+ 		// Combine top padding, content, and bottom padding
+ 		const result = emptyLines.concat(contentLines, emptyLines);
++		this.syncPayloads(result);
+ 
+ 		// Update cache
+ 		this.cachedText = this.text;
+@@ -541,6 +631,14 @@ export class Markdown implements Component {
+ 		return result.length > 0 ? result : [""];
+ 	}
+ 
++	/** Drop payloads that left the screen and prefetch the art that is on it; an empty list cancels pending art. */
++	private syncPayloads(lines: readonly string[]): void {
++		this.payloadLinks.retain(lines);
++		const pngUrls = this.theme.artPng ? this.payloadLinks.urls("pi-png:") : [];
++		if (pngUrls.length > 0 || this.showsArt) this.theme.artPng?.prefetch(pngUrls, this);
++		this.showsArt = pngUrls.length > 0;
++	}
++
+ 	/** Render one top-level block to output lines: wrapped, with margins, and padded or backgrounded to the width. */
+ 	private renderBlock(
+ 		block: RenderedBlock,
+@@ -666,6 +764,7 @@ export class Markdown implements Component {
  		return {
  			applyText: (text: string) => this.applyDefaultStyle(text),
  			stylePrefix: this.getDefaultStylePrefix(),
@@ -2042,7 +2205,7 @@ index b604302..2c1f2a9 100644
  		};
  	}
  
-@@ -680,6 +761,47 @@ export class Markdown implements Component {
+@@ -680,6 +779,47 @@ export class Markdown implements Component {
  		switch (token.type) {
  			case "heading": {
  				const headingLevel = token.depth;
@@ -2090,7 +2253,7 @@ index b604302..2c1f2a9 100644
  				const headingPrefix = `${"#".repeat(headingLevel)} `;
  
  				// Build a heading-specific style context so inline tokens (codespan, bold, etc.)
-@@ -740,7 +862,53 @@ export class Markdown implements Component {
+@@ -740,7 +880,53 @@ export class Markdown implements Component {
  			}
  
  			case "code": {
@@ -2134,7 +2297,7 @@ index b604302..2c1f2a9 100644
 +						Math.max(visibleWidth(headerLeft) + 4 + visibleWidth(btnPlain), maxBodyWidth),
 +					);
 +					const gap = Math.max(2, targetWidth - visibleWidth(headerLeft) - visibleWidth(btnPlain));
-+					lines.push(`${headerLeft}${" ".repeat(gap)}${copyButton(this.theme, token.text)}`);
++					lines.push(`${headerLeft}${" ".repeat(gap)}${copyButton(this.theme, this.payloadLinks, token.text)}`);
 +					lines.push(...bodyRows);
 +					if (nextTokenType && nextTokenType !== "space") {
 +						lines.push("");
@@ -2144,16 +2307,16 @@ index b604302..2c1f2a9 100644
  				lines.push(this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`));
  				if (this.theme.highlightCode) {
  					const key = `${token.lang ?? ""}\0${token.text}`;
-@@ -759,7 +927,7 @@ export class Markdown implements Component {
+@@ -759,7 +945,7 @@ export class Markdown implements Component {
  						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
  					}
  				}
 -				lines.push(this.theme.codeBlockBorder("```"));
-+				lines.push(this.theme.codeBlockBorder("```") + "  " + copyButton(this.theme, token.text));
++				lines.push(this.theme.codeBlockBorder("```") + "  " + copyButton(this.theme, this.payloadLinks, token.text));
  				if (nextTokenType && nextTokenType !== "space") {
  					lines.push(""); // Add spacing after code blocks (unless space token follows)
  				}
-@@ -857,7 +1025,13 @@ export class Markdown implements Component {
+@@ -857,7 +1043,13 @@ export class Markdown implements Component {
  			case "html":
  				// Render HTML as plain text (escaped for terminal), without its comments
  				if ("raw" in token && typeof token.raw === "string") {
@@ -2168,7 +2331,7 @@ index b604302..2c1f2a9 100644
  				}
  				break;
  
-@@ -880,8 +1054,14 @@ export class Markdown implements Component {
+@@ -880,8 +1072,14 @@ export class Markdown implements Component {
  		let result = "";
  		const resolvedStyleContext = styleContext ?? this.getDefaultInlineStyleContext();
  		const { applyText, stylePrefix } = resolvedStyleContext;
@@ -2183,7 +2346,7 @@ index b604302..2c1f2a9 100644
  			return segments.map((segment: string) => applyText(segment)).join("\n");
  		};
  
-@@ -931,7 +1111,8 @@ export class Markdown implements Component {
+@@ -931,7 +1129,8 @@ export class Markdown implements Component {
  
  				case "em": {
  					const italicContent = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
@@ -2193,7 +2356,7 @@ index b604302..2c1f2a9 100644
  					break;
  				}
  
-@@ -942,7 +1123,8 @@ export class Markdown implements Component {
+@@ -942,7 +1141,8 @@ export class Markdown implements Component {
  				case "link": {
  					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
  					const url = this.theme.resolveLink ? this.theme.resolveLink(token.href) : defaultLinkUrl(token.href);
@@ -2203,7 +2366,7 @@ index b604302..2c1f2a9 100644
  					// Print the target unless the link is clickable or the text already shows it
  					// (autolinked emails use text "foo@bar.com" with href "mailto:foo@bar.com").
  					const showTarget =
-@@ -971,9 +1153,11 @@ export class Markdown implements Component {
+@@ -971,9 +1171,11 @@ export class Markdown implements Component {
  				}
  
  				case "html":
@@ -2216,7 +2379,7 @@ index b604302..2c1f2a9 100644
  					} else {
  						result += applyTextWithNewlines(token.raw);
  					}
-@@ -1010,9 +1194,22 @@ export class Markdown implements Component {
+@@ -1010,9 +1212,22 @@ export class Markdown implements Component {
  	private renderList(token: Tokens.List, depth: number, width: number, styleContext?: InlineStyleContext): string[] {
  		const lines: string[] = [];
  		const indent = "    ".repeat(depth);
@@ -2239,7 +2402,7 @@ index b604302..2c1f2a9 100644
  		for (let i = 0; i < token.items.length; i++) {
  			const item = token.items[i];
  			const isLastItem = i === token.items.length - 1;
-@@ -1020,14 +1217,20 @@ export class Markdown implements Component {
+@@ -1020,14 +1235,20 @@ export class Markdown implements Component {
  				? this.options.preserveOrderedListMarkers
  					? (this.getOrderedListMarker(item) ?? `${startNumber + i}. `)
  					: `${startNumber + i}. `
@@ -2265,7 +2428,7 @@ index b604302..2c1f2a9 100644
  			let renderedAnyLine = false;
  
  			for (const itemToken of item.tokens) {
-@@ -1041,7 +1244,8 @@ export class Markdown implements Component {
+@@ -1041,7 +1262,8 @@ export class Markdown implements Component {
  				for (const line of itemLines) {
  					for (const wrappedLine of wrapTextWithAnsi(line, itemWidth)) {
  						const linePrefix = renderedAnyLine ? continuationPrefix : firstPrefix;
@@ -2275,7 +2438,7 @@ index b604302..2c1f2a9 100644
  						renderedAnyLine = true;
  					}
  				}
-@@ -1119,25 +1323,40 @@ export class Markdown implements Component {
+@@ -1119,25 +1341,40 @@ export class Markdown implements Component {
  			return fallbackLines;
  		}
  
@@ -2320,7 +2483,7 @@ index b604302..2c1f2a9 100644
  		}
  
  		let minColumnWidths = minWordWidths;
-@@ -1210,46 +1429,66 @@ export class Markdown implements Component {
+@@ -1210,46 +1447,66 @@ export class Markdown implements Component {
  			}
  		}
  
@@ -2400,7 +2563,7 @@ index b604302..2c1f2a9 100644
  			}
  
  			if (rowIndex < token.rows.length - 1) {
-@@ -1259,7 +1498,30 @@ export class Markdown implements Component {
+@@ -1259,7 +1516,27 @@ export class Markdown implements Component {
  
  		// Render bottom border
  		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
@@ -2420,21 +2583,115 @@ index b604302..2c1f2a9 100644
 +			const payloadUrl = `pi-png:${payload}`;
 +			buttons.push({ label: "▣ png", url: payloadUrl });
 +			const fileUrl = this.theme.artPng?.fileUrl(payloadUrl);
-+			if (fileUrl) {
-+				this.theme.artPng?.prefetch(payloadUrl);
-+				buttons.push({ label: "▣ open", url: fileUrl });
-+			}
++			if (fileUrl) buttons.push({ label: "▣ open", url: fileUrl });
 +		}
-+		lines.splice(tableStart, 0, copyLinksRow(this.theme, buttons, tableWidth));
++		lines.splice(tableStart, 0, copyLinksRow(this.theme, this.payloadLinks, buttons, tableWidth));
 +		for (const foot of smart.footerLines) {
 +			lines.push(foot);
 +		}
  
  		if (nextTokenType && nextTokenType !== "space") {
  			lines.push(""); // Add spacing after table
+diff --git a/packages/tui/src/components/payload-links.ts b/packages/tui/src/components/payload-links.ts
+new file mode 100644
+index 0000000..b0cb7bb
+--- /dev/null
++++ b/packages/tui/src/components/payload-links.ts
+@@ -0,0 +1,91 @@
++/**
++ * Short in-process ids for button payloads (`pi-copy:`, `pi-html:`, `pi-png:`, `pi-png-open:`).
++ *
++ * The payload used to travel inside the OSC 8 URL. hyperlink() drops URLs over 8192 characters, so buttons on larger
++ * blocks rendered but did nothing, and every wrapped line repeated the whole payload. Lines now carry `pi-copy:#1-2`
++ * and the component that drew them keeps the payload for as long as it is on screen.
++ */
++const PAYLOAD_LINK = /\x1b\]8;;(pi-(?:copy|html|png|png-open):[A-Za-z0-9_-]+)(?=\x07|\x1b\\)/g;
++const SHORT_LINK = /^pi-(?:copy|html|png|png-open):#((\d+)-\d+)$/;
++const SHORT_LINKS = /pi-(?:copy|html|png|png-open):#(\d+-\d+)/g;
++
++/** How long a replaced payload still resolves: a render can land between mouse press and release. */
++const RELEASE_GRACE_MS = 3000;
++
++let nextTableId = 1;
++const tables = new Map<number, WeakRef<PayloadLinks>>();
++const collected = new FinalizationRegistry<number>((id) => tables.delete(id));
++
++/** Payloads behind the buttons of one component. */
++export class PayloadLinks {
++	private readonly id = nextTableId++;
++	private nextEntry = 1;
++	private readonly byUrl = new Map<string, string>();
++	private readonly byEntry = new Map<string, string>();
++
++	/** Short URL for a payload URL. The same payload keeps its id while it stays in the rendered lines. */
++	shorten(url: string): string {
++		let entry = this.byUrl.get(url);
++		if (!entry) {
++			if (this.nextEntry === 1) {
++				tables.set(this.id, new WeakRef(this));
++				collected.register(this, this.id);
++			}
++			entry = `${this.id}-${this.nextEntry++}`;
++			this.byUrl.set(url, entry);
++			this.byEntry.set(entry, url);
++		}
++		return `${url.slice(0, url.indexOf(":"))}:#${entry}`;
++	}
++
++	/** Shorten payload URLs that already sit in OSC 8 sequences, such as the ones extensions write. */
++	shortenText(text: string, rewrite?: (url: string) => string | undefined): string {
++		if (!text.includes("\x1b]8;;pi-")) return text;
++		return text.replace(PAYLOAD_LINK, (_match, url: string) => `\x1b]8;;${rewrite?.(url) ?? this.shorten(url)}`);
++	}
++
++	/** Forget payloads that no longer appear in the rendered lines, after a short grace period. */
++	retain(lines: readonly string[]): void {
++		if (this.byUrl.size === 0) return;
++		const live = new Set<string>();
++		for (const line of lines) {
++			if (!line.includes(":#")) continue;
++			for (const match of line.matchAll(SHORT_LINKS)) live.add(match[1]!);
++		}
++		const dropped: string[] = [];
++		for (const [url, entry] of this.byUrl) {
++			if (live.has(entry)) continue;
++			this.byUrl.delete(url);
++			dropped.push(entry);
++		}
++		if (dropped.length === 0) return;
++		setTimeout(() => {
++			for (const entry of dropped) this.byEntry.delete(entry);
++		}, RELEASE_GRACE_MS).unref();
++	}
++
++	urls(prefix: string): string[] {
++		return [...this.byUrl.keys()].filter((url) => url.startsWith(prefix));
++	}
++
++	/** Like urls(), plus payloads replaced within the grace period. */
++	clickableUrls(prefix: string): string[] {
++		return [...this.byEntry.values()].filter((url) => url.startsWith(prefix));
++	}
++
++	get(entry: string): string | undefined {
++		return this.byEntry.get(entry);
++	}
++}
++
++/** Payload URLs with this prefix that a click can still refer to, across all components. */
++export function clickablePayloadUrls(prefix: string): string[] {
++	return [...tables.values()].flatMap((table) => table.deref()?.clickableUrls(prefix) ?? []);
++}
++
++/** Full payload URL for a clicked link. Other URLs pass through; undefined when the button is no longer on screen. */
++export function resolvePayloadLink(url: string): string | undefined {
++	const match = SHORT_LINK.exec(url);
++	if (!match) return url;
++	return tables.get(Number(match[2]))?.deref()?.get(match[1]!);
++}
 diff --git a/packages/tui/src/components/prismantis-markdown.ts b/packages/tui/src/components/prismantis-markdown.ts
 new file mode 100644
-index 0000000..10dc9c1
+index 0000000..1180eff
 --- /dev/null
 +++ b/packages/tui/src/components/prismantis-markdown.ts
 @@ -0,0 +1,427 @@
@@ -2633,7 +2890,7 @@ index 0000000..10dc9c1
 +
 +const BENCH_HEADER_RE = /\b(change|delta|diff|vs|gain|speedup)\b/i;
 +const HIGHER_BETTER_RE = /\b(req\/s|rps|ops|qps|throughput|score|hit|speedup|fps|tok\/s)\b/i;
-+const PCT_RE = /^([+-−])(\d+(?:\.\d+)?)\s*%$/;
++const PCT_RE = /^([+\-−])(\d+(?:\.\d+)?)\s*%$/;
 +
 +const SCHEMA_TYPE_COL_RE = /\b(type|datatype|data\s*type)\b/i;
 +const SCHEMA_KEY_COL_RE = /\b(key|keys|constraint|index)\b/i;
@@ -2882,12 +3139,13 @@ index 26740c5..cbd2a97 100644
  		this.cachedText = undefined;
  		this.cachedWidth = undefined;
 diff --git a/packages/tui/src/index.ts b/packages/tui/src/index.ts
-index c3d6a26..783d151 100644
+index c3d6a26..99f8538 100644
 --- a/packages/tui/src/index.ts
 +++ b/packages/tui/src/index.ts
-@@ -203,4 +203,5 @@ export {
+@@ -203,4 +203,6 @@ export {
  	visibleWidth,
  	wrapTextWithAnsi,
  } from "./utils.ts";
++export { clickablePayloadUrls, resolvePayloadLink } from "./components/payload-links.ts";
 +export { highlightShellLine, type PrismantisThemeHooks } from "./components/prismantis-markdown.ts";
  export type { WheelScrollLines } from "./wheel-scroll.ts";
