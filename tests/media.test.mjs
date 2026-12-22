@@ -1,5 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { delimiter, join } from "node:path"
 import {
   buildGoogleRequest,
   buildOpenAiAudioRequest,
@@ -258,6 +261,89 @@ test("readMedia fails clearly without ffmpeg when oversized or trimmed (without 
     /ffmpeg is required/i,
   )
   assert.equal(readFullCalled, false)
+})
+
+const sseOf = (...events) => events.map((e) => `data: ${JSON.stringify(e)}`).join("\n")
+
+const askWith = (provider, sse) => {
+  const google = provider === "google-ai-ultra"
+  const reg = makeRegistry([{ provider, id: google ? "gemini-4-helium" : "gpt-6.3-astra", auth: { ok: true, apiKey: "tok" } }])
+  return readMedia({ path: "a.mp3", provider }, "/work", reg, undefined, undefined, {
+    exists: () => true,
+    statSize: () => 500,
+    readHeader: () => Buffer.from("ID3\x03\x00\x00"),
+    readFile: () => Buffer.from("AUDIO"),
+    fetchFn: async () => new Response(sse, { status: 200 }),
+  })
+}
+
+test("readMedia rejects a stream that closes early and marks a truncated answer", async () => {
+  const gText = { event_type: "step.delta", delta: { type: "text", text: "The speaker says that" } }
+  const oText = { type: "response.output_text.delta", delta: "The speaker says that" }
+  await assert.rejects(() => askWith("google-ai-ultra", sseOf(gText)), /ended before interaction\.completed/)
+  await assert.rejects(() => askWith("openai-codex", sseOf(oText)), /ended before response\.completed/)
+
+  const google = await askWith("google-ai-ultra", sseOf(gText, { event_type: "interaction.completed", interaction: { status: "incomplete" } }))
+  const openai = await askWith("openai-codex", sseOf(oText, { type: "response.incomplete", response: { status: "incomplete" } }))
+  for (const result of [google, openai]) {
+    assert.match(result.text, /^The speaker says that\n\n\[Truncated:/)
+    assert.equal(result.details.truncated, true)
+  }
+  const done = await askWith("openai-codex", sseOf(oText, { type: "response.done", response: {} }))
+  assert.equal(done.text, "The speaker says that")
+  assert.equal("truncated" in done.details, false)
+})
+
+test("readMedia checks the login before transcoding", async () => {
+  let ran = false
+  const reg = makeRegistry([{ provider: "google-ai-ultra", id: "gemini-4-helium", auth: { ok: false, error: "expired token" } }])
+  await assert.rejects(
+    () =>
+      readMedia({ path: "big.mp4" }, "/work", reg, undefined, undefined, {
+        exists: () => true,
+        statSize: () => MAX_INLINE_MEDIA_BYTES + 1024,
+        readHeader: () => Buffer.from("\x00\x00\x00\x18ftypisom"),
+        hasFfmpeg: () => true,
+        runFfmpeg: () => {
+          ran = true
+          return { ok: false, error: "unexpected" }
+        },
+      }),
+    /expired token/,
+  )
+  assert.equal(ran, false)
+})
+
+test("readMedia keeps the event loop free during ffmpeg and stops it on abort", { skip: process.platform === "win32" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "prismantis-ffmpeg-"))
+  const oldPath = process.env.PATH
+  try {
+    writeFileSync(join(dir, "ffmpeg"), '#!/bin/sh\n[ "$1" = "-version" ] && exit 0\nsleep 6\n')
+    chmodSync(join(dir, "ffmpeg"), 0o755)
+    process.env.PATH = `${dir}${delimiter}${oldPath}`
+    const reg = makeRegistry([{ provider: "google-ai-ultra", id: "gemini-4-helium", auth: { ok: true, apiKey: "tok" } }])
+    const controller = new AbortController()
+    let ticks = 0
+    const ticker = setInterval(() => ticks++, 20)
+    const started = Date.now()
+    setTimeout(() => controller.abort(new Error("stopped by user")), 600)
+    await assert.rejects(
+      () =>
+        readMedia({ path: "big.mp4" }, "/work", reg, undefined, controller.signal, {
+          exists: () => true,
+          statSize: () => MAX_INLINE_MEDIA_BYTES + 1024,
+          readHeader: () => Buffer.from("\x00\x00\x00\x18ftypisom"),
+        }),
+      /stopped by user/,
+    )
+    clearInterval(ticker)
+    // The fake ffmpeg is a wrapper whose 6 s child outlives the kill and keeps stderr open.
+    assert.ok(Date.now() - started < 3000)
+    assert.ok(ticks >= 5, `event loop ticked ${ticks} times`)
+  } finally {
+    process.env.PATH = oldPath
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("extension registers read_media tool when registerTool is available", () => {

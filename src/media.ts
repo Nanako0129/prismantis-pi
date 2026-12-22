@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { extname, isAbsolute, join, resolve } from "node:path"
@@ -69,14 +69,20 @@ export interface ReadMediaResult {
     trimmed: boolean
     processing?: VideoProcessingMode
     agenticSteps?: number
+    truncated?: boolean
     usage?: { input: number; output: number; thought?: number }
   }
 }
 
+export interface FfmpegResult {
+  ok: boolean
+  error?: string
+}
+
 export interface ReadMediaDeps {
   fetchFn?: typeof fetch
-  hasFfmpeg?: () => boolean
-  runFfmpeg?: (args: readonly string[]) => { ok: boolean; error?: string }
+  hasFfmpeg?: () => boolean | Promise<boolean>
+  runFfmpeg?: (args: readonly string[], signal?: AbortSignal) => FfmpegResult | Promise<FfmpegResult>
   readFile?: (filePath: string) => Buffer
   readHeader?: (filePath: string, length: number) => Buffer
   statSize?: (filePath: string) => number
@@ -173,20 +179,57 @@ export const googleMimeType = (mimeType: string): string =>
 export const openAiMimeType = (mimeType: string): string =>
   mimeType === "audio/mp3" ? "audio/mpeg" : mimeType
 
-export const isFfmpegAvailable = (): boolean => {
-  const res = spawnSync("ffmpeg", ["-version"], { stdio: "ignore", timeout: 4000 })
-  return !res.error && res.status === 0
-}
+/** Longest wait for ffmpeg to exit after it was killed. */
+const KILL_WAIT_MS = 1000
 
-const defaultRunFfmpeg = (args: readonly string[]): { ok: boolean; error?: string } => {
-  const res = spawnSync("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", ...args], {
-    encoding: "utf8",
-    timeout: 120_000,
+// Never spawnSync here: a transcode takes seconds to minutes and would freeze the whole TUI, Esc included.
+const spawnFfmpeg = (args: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<FfmpegResult> =>
+  new Promise((resolvePromise, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    // Not detached: Ctrl+C in print mode must reach ffmpeg along with pi.
+    const child = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] })
+    let stderr = ""
+    let timedOut = false
+    let killWait: NodeJS.Timeout | undefined
+    const kill = () => {
+      child.kill("SIGKILL")
+      // Behind a wrapper the real ffmpeg survives and keeps stderr open, which would hold back "close".
+      killWait ??= setTimeout(() => finish(null), KILL_WAIT_MS)
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      kill()
+    }, timeoutMs)
+    signal?.addEventListener("abort", kill, { once: true })
+    const settle = (result: FfmpegResult) => {
+      clearTimeout(timer)
+      clearTimeout(killWait)
+      child.stderr.destroy()
+      signal?.removeEventListener("abort", kill)
+      if (signal?.aborted) reject(signal.reason)
+      else resolvePromise(result)
+    }
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4000)
+    })
+    child.on("error", (error) => settle({ ok: false, error: error.message }))
+    // "close" comes after the exit, so nothing holds the output file when the caller removes the temp directory.
+    const finish = (code: number | null) => {
+      if (timedOut) settle({ ok: false, error: `ffmpeg timed out after ${timeoutMs / 1000}s` })
+      else if (code !== 0) settle({ ok: false, error: stderr.trim() || `ffmpeg exited ${code}` })
+      else settle({ ok: true })
+    }
+    child.on("close", finish)
   })
-  if (res.error) return { ok: false, error: res.error.message }
-  if (res.status !== 0) return { ok: false, error: (res.stderr || `ffmpeg exited ${res.status}`).trim() }
-  return { ok: true }
-}
+
+export const isFfmpegAvailable = async (): Promise<boolean> => (await spawnFfmpeg(["-version"], 4000)).ok
+
+const defaultRunFfmpeg = (args: readonly string[], signal?: AbortSignal): Promise<FfmpegResult> =>
+  spawnFfmpeg(["-y", "-hide_banner", "-loglevel", "error", ...args], 120_000, signal)
 
 const formatMiB = (bytes: number): string => `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
 
@@ -393,15 +436,18 @@ const parseGoogleSse = (bodyText: string) => {
   if (!sawEvent) {
     throw new Error(`Unexpected non-SSE Google response: ${bodyText.slice(0, 160).replace(/\s+/g, " ")}`)
   }
-  if (status && status !== "completed" && status !== "incomplete") {
+  // A stream that closes early is an interrupted answer; returning it would pass half a transcript off as complete.
+  if (!status) throw new Error("Google stream ended before interaction.completed")
+  if (status !== "completed" && status !== "incomplete") {
     throw new Error(`Google interaction ended with status "${status}"`)
   }
-  return { text: text.trim(), agenticSteps, usage }
+  return { text: text.trim(), agenticSteps, usage, truncated: status === "incomplete" }
 }
 
 const parseOpenAiSse = (bodyText: string) => {
   let text = ""
   let sawEvent = false
+  let status = ""
   let usage: { input: number; output: number; thought?: number } | undefined
   for (const line of bodyText.split("\n")) {
     if (!line.startsWith("data:")) continue
@@ -429,7 +475,8 @@ const parseOpenAiSse = (bodyText: string) => {
     sawEvent = true
     if (evt.type === "response.output_text.delta" && evt.delta) {
       text += evt.delta
-    } else if (evt.type === "response.completed") {
+    } else if (evt.type === "response.completed" || evt.type === "response.done" || evt.type === "response.incomplete") {
+      status = evt.response?.status ?? (evt.type === "response.incomplete" ? "incomplete" : "completed")
       const u = evt.response?.usage
       if (u) {
         usage = {
@@ -447,8 +494,18 @@ const parseOpenAiSse = (bodyText: string) => {
   if (!sawEvent) {
     throw new Error(`Unexpected non-SSE OpenAI response: ${bodyText.slice(0, 160).replace(/\s+/g, " ")}`)
   }
-  return { text: text.trim(), usage }
+  if (!status) throw new Error("OpenAI stream ended before response.completed")
+  if (status !== "completed" && status !== "incomplete") {
+    throw new Error(`OpenAI response ended with status "${status}"`)
+  }
+  return { text: text.trim(), usage, truncated: status === "incomplete" }
 }
+
+const TRUNCATED_NOTE =
+  "[Truncated: the model stopped before finishing this answer. Use start/end to analyze a shorter segment.]"
+
+const answerText = (parsed: { text: string; truncated: boolean }): string =>
+  [parsed.text || "(empty response)", ...(parsed.truncated ? [TRUNCATED_NOTE] : [])].join("\n\n")
 
 const getAuthHeader = (auth: MediaAuthResult, provider: string): string => {
   if (auth.ok === false) {
@@ -468,14 +525,15 @@ const buildTrimArgs = (start?: string, end?: string): string[] => {
   return args
 }
 
-const prepareMediaPayload = (
+const prepareMediaPayload = async (
   filePath: string,
   info: MediaInfo,
   targetProvider: "google-ai-ultra" | "openai-codex",
   start: string | undefined,
   end: string | undefined,
   deps: Required<Pick<ReadMediaDeps, "hasFfmpeg" | "runFfmpeg" | "readFile" | "statSize">>,
-): { data: Buffer; mimeType: string; sentBytes: number; originalBytes: number; transcoded: boolean; trimmed: boolean } => {
+  signal: AbortSignal | undefined,
+): Promise<{ data: Buffer; mimeType: string; sentBytes: number; originalBytes: number; transcoded: boolean; trimmed: boolean }> => {
   const originalBytes = deps.statSize(filePath)
   const limit = targetProvider === "openai-codex" ? MAX_OPENAI_AUDIO_BYTES : MAX_INLINE_MEDIA_BYTES
   const needsTrim = Boolean(start || end)
@@ -488,7 +546,7 @@ const prepareMediaPayload = (
     return { data, mimeType: info.mimeType, sentBytes: data.length, originalBytes, transcoded: false, trimmed: false }
   }
 
-  if (!deps.hasFfmpeg()) {
+  if (!(await deps.hasFfmpeg())) {
     const reason = needsTrim
       ? "trimming with start/end"
       : needsOpenAiConvert
@@ -507,7 +565,7 @@ const prepareMediaPayload = (
       let lastError = ""
       for (const bitrate of bitrates) {
         const outPath = join(tmpDir, `audio-${bitrate}.mp3`)
-        const res = deps.runFfmpeg([
+        const res = await deps.runFfmpeg([
           ...trimArgs,
           "-i",
           filePath,
@@ -521,7 +579,7 @@ const prepareMediaPayload = (
           "-b:a",
           bitrate,
           outPath,
-        ])
+        ], signal)
         if (!res.ok) {
           lastError = res.error ?? "unknown ffmpeg error"
           continue
@@ -553,7 +611,7 @@ const prepareMediaPayload = (
     let lastError = ""
     for (const p of profiles) {
       const outPath = join(tmpDir, `${p.name}.mp4`)
-      const res = deps.runFfmpeg([
+      const res = await deps.runFfmpeg([
         ...trimArgs,
         "-i",
         filePath,
@@ -576,7 +634,7 @@ const prepareMediaPayload = (
         "-movflags",
         "+faststart",
         outPath,
-      ])
+      ], signal)
       if (!res.ok) {
         lastError = res.error ?? "unknown ffmpeg error"
         continue
@@ -599,7 +657,11 @@ const prepareMediaPayload = (
         : `Video still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
     )
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true })
+    try {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 })
+    } catch {
+      // Windows refuses while ffmpeg still holds the file; a leftover temp directory must not hide the result.
+    }
   }
 }
 
@@ -640,9 +702,9 @@ export const readMedia = async (
   }
 
   const target = selectMediaTarget(registry, info.kind, params.provider ?? "auto", params.model, activeModel)
-  const prepared = prepareMediaPayload(filePath, info, target.provider, params.start, params.end, fileOps)
-  const auth = await registry.getApiKeyAndHeaders(target.model)
-  const authHeader = getAuthHeader(auth, target.provider)
+  // Before the transcode, so an expired login fails at once.
+  const authHeader = getAuthHeader(await registry.getApiKeyAndHeaders(target.model), target.provider)
+  const prepared = await prepareMediaPayload(filePath, info, target.provider, params.start, params.end, fileOps, signal)
   const base64Data = prepared.data.toString("base64")
   const defaultPrompt =
     info.kind === "video"
@@ -674,7 +736,7 @@ export const readMedia = async (
       }
       const parsed = parseGoogleSse(bodyText)
       return {
-        text: parsed.text || "(empty response)",
+        text: answerText(parsed),
         details: {
           path: filePath,
           kind: info.kind,
@@ -687,6 +749,7 @@ export const readMedia = async (
           trimmed: prepared.trimmed,
           ...(info.kind === "video" ? { processing } : {}),
           ...(parsed.agenticSteps > 0 ? { agenticSteps: parsed.agenticSteps } : {}),
+          ...(parsed.truncated ? { truncated: true } : {}),
           ...(parsed.usage ? { usage: parsed.usage } : {}),
         },
       }
@@ -713,7 +776,7 @@ export const readMedia = async (
     }
     const parsed = parseOpenAiSse(bodyText)
     return {
-      text: parsed.text || "(empty response)",
+      text: answerText(parsed),
       details: {
         path: filePath,
         kind: info.kind,
@@ -724,6 +787,7 @@ export const readMedia = async (
         sentBytes: prepared.sentBytes,
         transcoded: prepared.transcoded,
         trimmed: prepared.trimmed,
+        ...(parsed.truncated ? { truncated: true } : {}),
         ...(parsed.usage ? { usage: parsed.usage } : {}),
       },
     }

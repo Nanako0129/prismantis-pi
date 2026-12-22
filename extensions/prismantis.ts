@@ -141,6 +141,7 @@ export default function prismantis(pi: ExtensionAPI): void {
           d.transcoded ? `transcoded ${(d.originalBytes / 1024).toFixed(0)}KB→${(d.sentBytes / 1024).toFixed(0)}KB` : `${(d.sentBytes / 1024).toFixed(0)}KB`,
           ...(d.trimmed ? ["trimmed"] : []),
           ...(d.processing ? [`processing=${d.processing}`] : []),
+          ...(d.truncated ? ["truncated"] : []),
           ...(d.agenticSteps ? [`agentic_steps=${d.agenticSteps}`] : []),
         ]
         return {
