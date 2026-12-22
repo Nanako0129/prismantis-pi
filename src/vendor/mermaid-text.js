@@ -473,9 +473,15 @@ function mkCanvas(x, y) {
   }
   return canvas;
 }
+// prismantis-pi: every edge draws on six canvases of the full graph size, nearly all of it blank. Their columns share
+// one blank column until ownColumn() is asked for a writable one, and readers skip the columns still shared.
 function copyCanvas(source) {
-  let [maxX, maxY] = getCanvasSize(source);
-  return mkCanvas(maxX, maxY);
+  let [maxX, maxY] = getCanvasSize(source), blank = Array(maxY + 1).fill(" "), canvas = Array(maxX + 1).fill(blank);
+  return canvas.blank = blank, canvas;
+}
+function ownColumn(canvas, x) {
+  let col = canvas[x];
+  return col !== void 0 && col === canvas.blank ? canvas[x] = col.slice() : col;
 }
 function mkRoleCanvas(x, y) {
   let roleCanvas = [];
@@ -501,7 +507,9 @@ function getCanvasSize(canvas) {
   return [canvas.length - 1, (canvas[0]?.length ?? 1) - 1];
 }
 function increaseSize(canvas, newX, newY) {
-  let [currX, currY] = getCanvasSize(canvas), targetX = Math.max(newX, currX), targetY = Math.max(newY, currY), grown = mkCanvas(targetX, targetY);
+  let [currX, currY] = getCanvasSize(canvas), targetX = Math.max(newX, currX), targetY = Math.max(newY, currY);
+  if (targetX === currX && targetY === currY) return canvas;
+  let grown = mkCanvas(targetX, targetY);
   for (let x = 0; x < grown.length; x++)
     for (let y = 0; y < grown[0].length; y++)
       x < canvas.length && y < canvas[0].length && (grown[x][y] = canvas[x][y]);
@@ -525,8 +533,9 @@ var JUNCTION_CHARS = /* @__PURE__ */ new Set([
   "\u2577"
 ]);
 function clearLabelGaps(canvas, label) {
+  let drawn = label.map((_, x) => x).filter((x) => label[x] !== label.blank);
   for (let y = 0; y < (label[0]?.length ?? 0); y++) {
-    let xs = label.map((col, x) => col[y] !== " " ? x : -1).filter((x) => x >= 0);
+    let xs = drawn.filter((x) => label[x][y] !== " ");
     if (xs.length !== 0)
       for (let x = xs[0]; x <= xs[xs.length - 1]; x++)
         label[x][y] === " " && !isAlphanumeric(canvas[x][y]) && (canvas[x][y] = " ");
@@ -559,12 +568,11 @@ function mergeCanvases(base, offset, useAscii, ...overlays) {
     let [oX, oY] = getCanvasSize(overlay);
     maxX = Math.max(maxX, oX + offset.x), maxY = Math.max(maxY, oY + offset.y);
   }
-  let merged = mkCanvas(maxX, maxY);
-  for (let x = 0; x <= maxX; x++)
-    for (let y = 0; y <= maxY; y++)
-      x < base.length && y < base[0].length && (merged[x][y] = base[x][y]);
+  // Callers replace base with the result, so merge into it.
+  let merged = increaseSize(base, maxX, maxY);
   for (let overlay of overlays)
-    for (let x = 0; x < overlay.length; x++)
+    for (let x = 0; x < overlay.length; x++) {
+      if (overlay[x] === overlay.blank) continue;
       for (let y = 0; y < overlay[0].length; y++) {
         let c = overlay[x][y];
         if (c !== " ") {
@@ -572,6 +580,7 @@ function mergeCanvases(base, offset, useAscii, ...overlays) {
           !useAscii && isJunctionChar(c) && isJunctionChar(current) ? merged[mx][my] = mergeJunctions(current, c) : isAlphanumeric(current) && isAlphanumeric(c) || (merged[mx][my] = c);
         }
       }
+    }
   return merged;
 }
 function canvasToString(canvas, options) {
@@ -633,7 +642,7 @@ function drawText(canvas, start, text, forceOverwrite = !1) {
   increaseSize(canvas, start.x + text.length, start.y);
   for (let i = 0; i < text.length; i++) {
     let x = start.x + i, current = canvas[x][start.y];
-    (forceOverwrite || current === " ") && (canvas[x][start.y] = text[i]);
+    (forceOverwrite || current === " ") && (ownColumn(canvas, x)[start.y] = text[i]);
   }
 }
 function setCanvasSizeToGrid(canvas, columnWidth, rowHeight) {
@@ -1523,40 +1532,40 @@ function drawLine(canvas, from, to, offsetFrom, offsetTo, useAscii, style = "sol
   let dir = determineDirection(from, to), drawnCoords = [], chars = LINE_CHARS[style], hChar = useAscii ? chars.h.ascii : chars.h.unicode, vChar = useAscii ? chars.v.ascii : chars.v.unicode;
   if (dirEquals(dir, Up))
     for (let y = from.y - offsetFrom; y >= to.y - offsetTo; y--)
-      drawnCoords.push({ x: from.x, y }), canvas[from.x][y] = vChar;
+      drawnCoords.push({ x: from.x, y }), ownColumn(canvas, from.x)[y] = vChar;
   else if (dirEquals(dir, Down))
     for (let y = from.y + offsetFrom; y <= to.y + offsetTo; y++)
-      drawnCoords.push({ x: from.x, y }), canvas[from.x][y] = vChar;
+      drawnCoords.push({ x: from.x, y }), ownColumn(canvas, from.x)[y] = vChar;
   else if (dirEquals(dir, Left))
     for (let x = from.x - offsetFrom; x >= to.x - offsetTo; x--)
-      drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+      drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
   else if (dirEquals(dir, Right))
     for (let x = from.x + offsetFrom; x <= to.x + offsetTo; x++)
-      drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+      drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
   else if (dirEquals(dir, UpperLeft)) {
     for (let x = from.x - offsetFrom; x >= to.x; x--)
-      drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+      drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
     for (let y = from.y - 1; y >= to.y - offsetTo; y--)
-      drawnCoords.push({ x: to.x, y }), canvas[to.x][y] = vChar;
+      drawnCoords.push({ x: to.x, y }), ownColumn(canvas, to.x)[y] = vChar;
   } else if (dirEquals(dir, UpperRight)) {
     for (let x = from.x + offsetFrom; x <= to.x; x++)
-      drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+      drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
     for (let y = from.y - 1; y >= to.y - offsetTo; y--)
-      drawnCoords.push({ x: to.x, y }), canvas[to.x][y] = vChar;
+      drawnCoords.push({ x: to.x, y }), ownColumn(canvas, to.x)[y] = vChar;
   } else if (dirEquals(dir, LowerLeft)) {
     for (let x = from.x - offsetFrom; x >= to.x; x--)
-      drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+      drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
     for (let y = from.y + 1; y <= to.y + offsetTo; y++)
-      drawnCoords.push({ x: to.x, y }), canvas[to.x][y] = vChar;
+      drawnCoords.push({ x: to.x, y }), ownColumn(canvas, to.x)[y] = vChar;
   } else if (dirEquals(dir, LowerRight))
     if (to.x - from.x <= 1)
       for (let y = from.y + offsetFrom; y <= to.y + offsetTo; y++)
-        drawnCoords.push({ x: from.x, y }), canvas[from.x][y] = vChar;
+        drawnCoords.push({ x: from.x, y }), ownColumn(canvas, from.x)[y] = vChar;
     else {
       for (let x = from.x + offsetFrom; x <= to.x; x++)
-        drawnCoords.push({ x, y: from.y }), canvas[x][from.y] = hChar;
+        drawnCoords.push({ x, y: from.y }), ownColumn(canvas, x)[from.y] = hChar;
       for (let y = from.y + 1; y <= to.y + offsetTo; y++)
-        drawnCoords.push({ x: to.x, y }), canvas[to.x][y] = vChar;
+        drawnCoords.push({ x: to.x, y }), ownColumn(canvas, to.x)[y] = vChar;
     }
   return drawnCoords;
 }
@@ -1601,7 +1610,7 @@ function drawBoxStart(graph, path, firstLine, sourceShape) {
   if (graph.config.useAscii || sourceShape === "state-start" || sourceShape === "state-end")
     return canvas;
   let from = firstLine[0], dir = determineDirection(path[0], path[1]);
-  return dirEquals(dir, Up) ? canvas[from.x][from.y + 1] = "\u2534" : dirEquals(dir, Down) ? canvas[from.x][from.y - 1] = "\u252C" : dirEquals(dir, Left) ? canvas[from.x + 1][from.y] = "\u2524" : dirEquals(dir, Right) && (canvas[from.x - 1][from.y] = "\u251C"), canvas;
+  return dirEquals(dir, Up) ? ownColumn(canvas, from.x)[from.y + 1] = "\u2534" : dirEquals(dir, Down) ? ownColumn(canvas, from.x)[from.y - 1] = "\u252C" : dirEquals(dir, Left) ? ownColumn(canvas, from.x + 1)[from.y] = "\u2524" : dirEquals(dir, Right) && (ownColumn(canvas, from.x - 1)[from.y] = "\u251C"), canvas;
 }
 function drawArrowHead(graph, lastLine, fallbackDir) {
   let canvas = copyCanvas(graph.canvas);
@@ -1609,13 +1618,13 @@ function drawArrowHead(graph, lastLine, fallbackDir) {
   let from = lastLine[0], lastPos = lastLine[lastLine.length - 1], dir = determineDirection(from, lastPos);
   (lastLine.length === 1 || dirEquals(dir, Middle)) && (dir = fallbackDir);
   let char;
-  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : dirEquals(fallbackDir, Up) ? char = "^" : dirEquals(fallbackDir, Down) ? char = "v" : dirEquals(fallbackDir, Left) ? char = "<" : dirEquals(fallbackDir, Right) ? char = ">" : char = "*" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : dirEquals(dir, UpperRight) ? char = "\u25E5" : dirEquals(dir, UpperLeft) ? char = "\u25E4" : dirEquals(dir, LowerRight) ? char = "\u25E2" : dirEquals(dir, LowerLeft) ? char = "\u25E3" : dirEquals(fallbackDir, Up) ? char = "\u25B2" : dirEquals(fallbackDir, Down) ? char = "\u25BC" : dirEquals(fallbackDir, Left) ? char = "\u25C4" : dirEquals(fallbackDir, Right) ? char = "\u25BA" : dirEquals(fallbackDir, UpperRight) ? char = "\u25E5" : dirEquals(fallbackDir, UpperLeft) ? char = "\u25E4" : dirEquals(fallbackDir, LowerRight) ? char = "\u25E2" : dirEquals(fallbackDir, LowerLeft) ? char = "\u25E3" : char = "\u25CF", canvas[lastPos.x][lastPos.y] = char, canvas;
+  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : dirEquals(fallbackDir, Up) ? char = "^" : dirEquals(fallbackDir, Down) ? char = "v" : dirEquals(fallbackDir, Left) ? char = "<" : dirEquals(fallbackDir, Right) ? char = ">" : char = "*" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : dirEquals(dir, UpperRight) ? char = "\u25E5" : dirEquals(dir, UpperLeft) ? char = "\u25E4" : dirEquals(dir, LowerRight) ? char = "\u25E2" : dirEquals(dir, LowerLeft) ? char = "\u25E3" : dirEquals(fallbackDir, Up) ? char = "\u25B2" : dirEquals(fallbackDir, Down) ? char = "\u25BC" : dirEquals(fallbackDir, Left) ? char = "\u25C4" : dirEquals(fallbackDir, Right) ? char = "\u25BA" : dirEquals(fallbackDir, UpperRight) ? char = "\u25E5" : dirEquals(fallbackDir, UpperLeft) ? char = "\u25E4" : dirEquals(fallbackDir, LowerRight) ? char = "\u25E2" : dirEquals(fallbackDir, LowerLeft) ? char = "\u25E3" : char = "\u25CF", ownColumn(canvas, lastPos.x)[lastPos.y] = char, canvas;
 }
 function drawCorners(graph, path) {
   let canvas = copyCanvas(graph.canvas);
   for (let idx = 1; idx < path.length - 1; idx++) {
     let coord = path[idx], dc = gridToDrawingCoord(graph, coord), prevDir = determineDirection(path[idx - 1], coord), nextDir = determineDirection(coord, path[idx + 1]), corner;
-    graph.config.useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", canvas[dc.x][dc.y] = corner;
+    graph.config.useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", ownColumn(canvas, dc.x)[dc.y] = corner;
   }
   return canvas;
 }
@@ -1670,12 +1679,12 @@ function drawBundledEdgeSegment(graph, edge, bundle) {
   let cornersCanvas = copyCanvas(graph.canvas);
   for (let idx = 1; idx < edge.pathToJunction.length - 1; idx++) {
     let coord = edge.pathToJunction[idx], dc = gridToDrawingCoord(graph, coord), prevDir = determineDirection(edge.pathToJunction[idx - 1], coord), nextDir = determineDirection(coord, edge.pathToJunction[idx + 1]), corner;
-    useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", cornersCanvas[dc.x][dc.y] = corner;
+    useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", ownColumn(cornersCanvas, dc.x)[dc.y] = corner;
   }
   let boxStartCanvas = copyCanvas(graph.canvas);
   if (bundle.type === "fan-in" && edge.pathToJunction.length >= 2) {
     let firstPoint = drawingPath[0], dir = determineDirection(edge.pathToJunction[0], edge.pathToJunction[1]);
-    useAscii || (dirEquals(dir, Up) ? boxStartCanvas[firstPoint.x][firstPoint.y] = "\u2534" : dirEquals(dir, Down) ? boxStartCanvas[firstPoint.x][firstPoint.y] = "\u252C" : dirEquals(dir, Left) ? boxStartCanvas[firstPoint.x][firstPoint.y] = "\u2524" : dirEquals(dir, Right) && (boxStartCanvas[firstPoint.x][firstPoint.y] = "\u251C"));
+    useAscii || (dirEquals(dir, Up) ? ownColumn(boxStartCanvas, firstPoint.x)[firstPoint.y] = "\u2534" : dirEquals(dir, Down) ? ownColumn(boxStartCanvas, firstPoint.x)[firstPoint.y] = "\u252C" : dirEquals(dir, Left) ? ownColumn(boxStartCanvas, firstPoint.x)[firstPoint.y] = "\u2524" : dirEquals(dir, Right) && (ownColumn(boxStartCanvas, firstPoint.x)[firstPoint.y] = "\u251C"));
   }
   let labelCanvas = copyCanvas(graph.canvas);
   return [pathCanvas, boxStartCanvas, empty, empty, cornersCanvas, labelCanvas];
@@ -1701,7 +1710,7 @@ function drawBundleSharedPath(graph, bundle) {
   }
   for (let idx = 1; idx < bundle.sharedPath.length - 1; idx++) {
     let coord = bundle.sharedPath[idx], dc = gridToDrawingCoord(graph, coord), prevDir = determineDirection(bundle.sharedPath[idx - 1], coord), nextDir = determineDirection(coord, bundle.sharedPath[idx + 1]), corner;
-    useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", cornersCanvas[dc.x][dc.y] = corner;
+    useAscii ? corner = "+" : dirEquals(prevDir, Right) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Left) ? corner = "\u2510" : dirEquals(prevDir, Right) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Left) ? corner = "\u2518" : dirEquals(prevDir, Left) && dirEquals(nextDir, Down) || dirEquals(prevDir, Up) && dirEquals(nextDir, Right) ? corner = "\u250C" : dirEquals(prevDir, Left) && dirEquals(nextDir, Up) || dirEquals(prevDir, Down) && dirEquals(nextDir, Right) ? corner = "\u2514" : corner = "+", ownColumn(cornersCanvas, dc.x)[dc.y] = corner;
   }
   return [pathCanvas, cornersCanvas];
 }
@@ -1711,7 +1720,7 @@ function drawBundleArrowhead(graph, bundle) {
   let lastIdx = bundle.sharedPath.length - 1, secondLast = bundle.sharedPath[lastIdx - 1], last = bundle.sharedPath[lastIdx], dir = determineDirection(secondLast, last), graphDir = graph.config.graphDirection, entryDir = graphDir === "TD" ? Up : Left, dc = getNodeAttachmentPoint(graph, bundle.sharedNode, entryDir);
   graphDir === "TD" ? dc.y -= 1 : dc.x -= 1;
   let char;
-  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : char = "v" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : char = "\u25BC", canvas[dc.x][dc.y] = char, canvas;
+  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : char = "v" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : char = "\u25BC", ownColumn(canvas, dc.x)[dc.y] = char, canvas;
 }
 function drawBundledEdgeArrowhead(graph, edge) {
   let canvas = copyCanvas(graph.canvas);
@@ -1719,7 +1728,7 @@ function drawBundledEdgeArrowhead(graph, edge) {
   let lastIdx = edge.pathToJunction.length - 1, secondLast = edge.pathToJunction[lastIdx - 1], last = edge.pathToJunction[lastIdx], dir = determineDirection(secondLast, last), graphDir = graph.config.graphDirection, entryDir = graphDir === "TD" ? Up : Left, dc = getNodeAttachmentPoint(graph, edge.to, entryDir);
   graphDir === "TD" ? dc.y -= 1 : dc.x -= 1;
   let char;
-  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : char = "v" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : char = "\u25BC", canvas[dc.x][dc.y] = char, canvas;
+  return graph.config.useAscii ? dirEquals(dir, Up) ? char = "^" : dirEquals(dir, Down) ? char = "v" : dirEquals(dir, Left) ? char = "<" : dirEquals(dir, Right) ? char = ">" : char = "v" : dirEquals(dir, Up) ? char = "\u25B2" : dirEquals(dir, Down) ? char = "\u25BC" : dirEquals(dir, Left) ? char = "\u25C4" : dirEquals(dir, Right) ? char = "\u25BA" : char = "\u25BC", ownColumn(canvas, dc.x)[dc.y] = char, canvas;
 }
 function drawJunctionCharacter(graph, bundle) {
   let canvas = copyCanvas(graph.canvas);
@@ -1741,7 +1750,7 @@ function drawJunctionCharacter(graph, bundle) {
       dirEquals(arrivalDir, Down) ? hasUp = !0 : dirEquals(arrivalDir, Up) ? hasDown = !0 : dirEquals(arrivalDir, Right) ? hasLeft = !0 : dirEquals(arrivalDir, Left) && (hasRight = !0);
     }
   let char;
-  return useAscii ? char = "+" : hasUp && hasDown && hasLeft && hasRight ? char = "\u253C" : hasDown && hasLeft && hasRight && !hasUp ? char = "\u252C" : hasUp && hasLeft && hasRight && !hasDown ? char = "\u2534" : hasUp && hasDown && hasRight && !hasLeft ? char = "\u251C" : hasUp && hasDown && hasLeft && !hasRight ? char = "\u2524" : hasLeft && hasRight ? char = "\u2500" : hasUp && hasDown ? char = "\u2502" : hasDown && hasRight ? char = "\u250C" : hasDown && hasLeft ? char = "\u2510" : hasUp && hasRight ? char = "\u2514" : hasUp && hasLeft ? char = "\u2518" : char = "\u253C", canvas[dc.x][dc.y] = char, canvas;
+  return useAscii ? char = "+" : hasUp && hasDown && hasLeft && hasRight ? char = "\u253C" : hasDown && hasLeft && hasRight && !hasUp ? char = "\u252C" : hasUp && hasLeft && hasRight && !hasDown ? char = "\u2534" : hasUp && hasDown && hasRight && !hasLeft ? char = "\u251C" : hasUp && hasDown && hasLeft && !hasRight ? char = "\u2524" : hasLeft && hasRight ? char = "\u2500" : hasUp && hasDown ? char = "\u2502" : hasDown && hasRight ? char = "\u250C" : hasDown && hasLeft ? char = "\u2510" : hasUp && hasRight ? char = "\u2514" : hasUp && hasLeft ? char = "\u2518" : char = "\u253C", ownColumn(canvas, dc.x)[dc.y] = char, canvas;
 }
 function drawSubgraphBox(sg, graph) {
   let width = sg.maxX - sg.minX, height = sg.maxY - sg.minY;
@@ -1782,7 +1791,8 @@ function sortSubgraphsByDepth(subgraphs) {
   return sorted.sort((a, b) => getDepth(a) - getDepth(b)), sorted;
 }
 function fillRolesFromCanvas(roleCanvas, canvas, offset, role) {
-  for (let x = 0; x < canvas.length; x++)
+  for (let x = 0; x < canvas.length; x++) {
+    if (canvas[x] === canvas.blank) continue;
     for (let y = 0; y < (canvas[0]?.length ?? 0); y++) {
       let char = canvas[x]?.[y];
       if (char && char !== " ") {
@@ -1790,6 +1800,7 @@ function fillRolesFromCanvas(roleCanvas, canvas, offset, role) {
         rx >= 0 && ry >= 0 && setRole(roleCanvas, rx, ry, role);
       }
     }
+  }
 }
 function fillRolesFromCanvases(roleCanvas, canvases, offset, role) {
   for (let canvas of canvases)

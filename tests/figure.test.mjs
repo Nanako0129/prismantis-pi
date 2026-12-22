@@ -281,7 +281,7 @@ test("transformer draws figure rows on a full-width background card when theme.b
   const markdown = "```figure\n{accent:┌──┐}\n{accent:└──┘}\n```\n"
   const out = createFigureMarkdownTransformer(() => theme)(markdown, context({ availableWidth: 20 }))
   assert.ok(!out.includes("```figure"))
-  const bgCalls = calls.filter((call) => call.type === "bg")
+  const bgCalls = calls.filter((call) => call.type === "bg" && call.text !== "")
   assert.equal(bgCalls.length, 2)
   assert.ok(bgCalls.every((call) => call.token === "toolPendingBg"))
   assert.deepEqual(bgCalls.map((call) => call.text.trim()), ["┌──┐", "└──┘"])

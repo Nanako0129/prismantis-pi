@@ -536,3 +536,69 @@ test("alerts keep custom titles, skip nested quotes and leave non-alert markdown
   assert.notEqual(transform(raw, context({ isStreaming: true })), raw)
   assert.equal(transform(raw, context({ messageType: "assistant-thinking" })), raw)
 })
+
+const hostOf = (host = {}) => ({ mermaid: "streaming", buttons: true, alerts: true, renderMermaid: () => undefined, ...host })
+const drawWith = (markdown, host, extra = {}) =>
+  createDiagramMarkdownTransformer(() => makeTheme())(markdown, context({ ...extra, prismantis: host && hostOf(host) }))
+const FLOW = "```mermaid\ngraph LR\n  A[User] --> B[Gateway]\n```\n"
+
+test("the markdown.mermaid setting decides whether and when diagrams draw", () => {
+  assert.equal(drawWith(FLOW, { mermaid: "off" }), FLOW)
+  assert.equal(drawWith(FLOW, { mermaid: "final" }, { isStreaming: true }), FLOW)
+  assert.notEqual(drawWith(FLOW, { mermaid: "final" }), FLOW)
+  assert.notEqual(drawWith(FLOW, { mermaid: "streaming" }, { isStreaming: true }), FLOW)
+})
+
+test("a diagram the extension cannot draw goes to pi's renderer once, with at most one warning", () => {
+  const odd = "```mermaid\nsankey-beta\nA,B,10\n```\n"
+  const asked = []
+  const drawn = drawWith(odd, { renderMermaid: (fence) => (asked.push(fence), "BUILT IN\n") })
+  assert.equal(drawn, "BUILT IN\n")
+  assert.deepEqual(asked, [odd])
+  const kept = drawWith(odd, {})
+  assert.ok(kept.startsWith("```mermaid\u200b\nsankey-beta"))
+  assert.equal(kept.match(/draw as source/g).length, 1)
+  assert.ok(drawWith(odd, undefined).startsWith(odd), "an older pi gets the fence unchanged")
+  assert.equal(drawWith(odd, {}, { isStreaming: true }), odd)
+})
+
+test("buttons follow what the host can do with a click", () => {
+  assert.ok(drawWith(FLOW, { buttons: true }).includes("⧉ source"))
+  const labels = (out) => [...out.matchAll(/[⧉▣] \w+/g)].map((match) => match[0])
+  const orca = process.env.ORCA_WORKTREE_ID
+  try {
+    process.env.ORCA_WORKTREE_ID = "w"
+    assert.deepEqual(labels(drawWith(FLOW, { buttons: false })), process.platform === "darwin" ? ["▣ open"] : [])
+  } finally {
+    if (orca === undefined) delete process.env.ORCA_WORKTREE_ID
+    else process.env.ORCA_WORKTREE_ID = orca
+  }
+  assert.deepEqual(labels(drawWith(FLOW, undefined)), [])
+})
+
+test("alerts are left to a pi that draws them", () => {
+  const alert = createAlertMarkdownTransformer(() => makeTheme())
+  const markdown = "> [!NOTE]\n> x\n"
+  assert.equal(alert(markdown, context({ prismantis: hostOf() })), markdown)
+  assert.notEqual(alert(markdown, context()), markdown)
+})
+
+test("a drawn diagram is reused while text streams, but not across a theme change", () => {
+  let color = "1"
+  let calls = 0
+  const theme = { fg: (_token, text) => (text && calls++, `<${color}>${text}`), bold: (text) => text }
+  const draw = createDiagramMarkdownTransformer(() => theme)
+  const first = draw(FLOW, context({ isStreaming: true }))
+  const drawn = calls
+  assert.ok(drawn > 0)
+  assert.equal(draw(`${FLOW}more`, context({ isStreaming: true })), `${first}more`)
+  assert.equal(calls, drawn)
+  color = "2"
+  assert.ok(draw(FLOW, context({ isStreaming: true })).includes("<2>"))
+  assert.notEqual(draw(FLOW, context({ isStreaming: true, availableWidth: 20 })), draw(FLOW, context({ isStreaming: true })))
+})
+
+test("glyph widths agree with pi: hexagrams, vertical forms, circled numbers", () => {
+  for (const glyph of ["\u2630", "\u268a", "\ufe10", "\u{17000}", "\u{1f200}", "字"]) assert.equal(width(glyph), 2, glyph)
+  for (const glyph of ["\u303f", "\u3248", "─"]) assert.equal(width(glyph), 1, glyph)
+})

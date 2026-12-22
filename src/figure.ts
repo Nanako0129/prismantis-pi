@@ -7,7 +7,8 @@
  * it without node_modules. It uses erasable TypeScript syntax only (node native type stripping).
  */
 
-import { cells, graphemes, width } from "./layout.ts"
+import { cells, createBlockCache, graphemes, width, workingButtons } from "./layout.ts"
+import type { PrismantisHost } from "./layout.ts"
 
 export const FIGURE_ROLES = ["accent", "warn", "ok", "note", "dim", "strong"] as const
 
@@ -295,6 +296,7 @@ export type MarkdownTransformContext = {
   availableWidth: number
   messageId?: string
   timestamp?: string
+  prismantis?: PrismantisHost
 }
 
 export type MarkdownTransformer = (markdown: string, context: MarkdownTransformContext) => string
@@ -354,7 +356,6 @@ const BG_TOKEN = "toolPendingBg"
 const useCardBg = (theme: FigureTheme): boolean =>
   typeof theme.bg === "function" && process.env.PRISMANTIS_PI_MESSAGE_STYLE !== "framed"
 
-// Click-to-copy buttons only exist in patched pi (it understands pi-copy: OSC 8 URLs).
 const copyLink = (theme: FigureTheme, label: string, text?: string, url?: string): string => {
   const href = url ?? `pi-copy:${Buffer.from(text ?? "", "utf8").toString("base64url")}`
   return `\x1b]8;;${href}\x07${theme.fg("muted", label)}\x1b]8;;\x07`
@@ -370,7 +371,7 @@ const copyLinksRow = (
   artWidth: number,
   indent: string,
 ): string | null => {
-  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
+  if (parts.length === 0) return null
   const plain = parts.map((part) => part.label).join(" ")
   const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
   return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text, part.url)).join(" "))}`
@@ -382,6 +383,7 @@ const renderRows = (
   indent = "",
   cardWidth?: number,
   source = "",
+  host?: PrismantisHost,
 ): string => {
   const styledRows = rows.map((row) => row.map((run) => styledRun(theme, run)).join(""))
   const hasCardBg = typeof cardWidth === "number" && useCardBg(theme)
@@ -406,7 +408,7 @@ const renderRows = (
     parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
     if (isOrcaSession()) parts.push({ label: "▣ open", url: pngUrl(styledRows, artWidth, true) })
   }
-  const links = copyLinksRow(theme, parts, artWidth, indent)
+  const links = copyLinksRow(theme, workingButtons(parts, host), artWidth, indent)
   return [...(links ? [links] : []), ...rendered].join("  \n")
 }
 
@@ -420,12 +422,20 @@ const withWarning = (raw: string, theme: FigureTheme, warning: string, indent = 
  * Invalid or over-wide figures stay as the raw fence with a warning code span after it.
  */
 export const createFigureMarkdownTransformer =
-  (getTheme: () => FigureTheme | undefined): MarkdownTransformer =>
-  (markdown, context) => {
+  (getTheme: () => FigureTheme | undefined): MarkdownTransformer => {
+  const cached = createBlockCache()
+  return (markdown, context) => {
     if (!FIGURE_SURFACES.has(context.messageType)) return markdown
     if (!/figure/i.test(markdown)) return markdown
     const theme = getTheme()
     if (!theme) return markdown
+    const lookNow = () => [
+      ...["mdCodeBlock", ...Object.values(ROLE_TOKENS)].map((token) => theme.fg(token, "")),
+      useCardBg(theme) ? theme.bg!(BG_TOKEN, "") : "",
+      workingButtons([{ url: "pi-copy:" }, { url: "pi-png-open:" }], context.prismantis).length,
+      isOrcaSession(),
+    ].join()
+    let look: string | undefined
     const lines = splitLines(markdown)
     const out: string[] = []
     let at = 0
@@ -453,24 +463,25 @@ export const createFigureMarkdownTransformer =
       const body = lines.slice(at + 1, end).map((line) => stripEol(line).slice(
         Math.min(indent.length, /^ */.exec(stripEol(line))![0].length),
       ))
-      const decision = decide(body)
-      if ("note" in decision) {
-        out.push(withWarning(raw, theme, decision.note, indent))
-      } else if (decision.rows.length === 0) {
-        out.push(raw)
-      } else if (
-        typeof context.availableWidth === "number" &&
-        Number.isFinite(context.availableWidth) &&
-        decision.widest > context.availableWidth
-      ) {
-        out.push(withWarning(raw, theme, `figure is ${decision.widest} cols, ${context.availableWidth} fit`, indent))
-      } else {
+      look ??= lookNow()
+      out.push(cached(look, `${context.availableWidth}\0${raw}`, () => {
+        const decision = decide(body)
+        if ("note" in decision) return withWarning(raw, theme, decision.note, indent)
+        if (decision.rows.length === 0) return raw
+        if (
+          typeof context.availableWidth === "number" &&
+          Number.isFinite(context.availableWidth) &&
+          decision.widest > context.availableWidth
+        ) {
+          return withWarning(raw, theme, `figure is ${decision.widest} cols, ${context.availableWidth} fit`, indent)
+        }
         const cardWidth = useCardBg(theme) && typeof context.availableWidth === "number" && Number.isFinite(context.availableWidth)
           ? context.availableWidth
           : undefined
-        out.push(`${renderRows(theme, decision.rows, indent, cardWidth, body.join("\n"))}\n`)
-      }
+        return `${renderRows(theme, decision.rows, indent, cardWidth, body.join("\n"), context.prismantis)}\n`
+      }))
       at = end + 1
     }
     return out.join("")
   }
+}

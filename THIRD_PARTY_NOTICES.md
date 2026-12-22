@@ -2,7 +2,7 @@
 
 Portions of this package are derived from [prismantis](https://github.com/NahumLitvin/prismantis) (MIT, Copyright (c) 2026 Nahum Litvin) and from the projects it vendors:
 
-- `src/vendor/mermaid-text.js` is built from [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid) 1.1.3.
+- `src/vendor/mermaid-text.js` is built from [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid) 1.1.3, with local changes marked `prismantis-pi:`.
 
 ```
 MIT License

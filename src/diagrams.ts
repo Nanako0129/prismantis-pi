@@ -53,7 +53,8 @@ import {
   oneLine,
   quadrantText,
 } from "./graph-text.ts"
-import { cells, graphemes, width } from "./layout.ts"
+import { cells, createBlockCache, graphemes, width, workingButtons } from "./layout.ts"
+import type { PrismantisHost } from "./layout.ts"
 import { renderMermaidAscii, setChartSize } from "./vendor/mermaid-text.js"
 
 /** The part of pi's Theme the diagram renderers use. Kept structural so tests need no pi import. */
@@ -72,6 +73,7 @@ export type MarkdownTransformContext = {
   availableWidth: number
   messageId?: string
   timestamp?: string
+  prismantis?: PrismantisHost
 }
 
 export type MarkdownTransformer = (markdown: string, context: MarkdownTransformContext) => string
@@ -591,13 +593,13 @@ const copyLinksRow = (
   artWidth: number,
   indent: string,
 ): string | null => {
-  if (process.env.PRISMANTIS_PI_PATCHED !== "1") return null
+  if (parts.length === 0) return null
   const plain = parts.map((part) => part.label).join(" ")
   const pad = " ".repeat(Math.max(0, artWidth - width(plain)))
   return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text, part.url)).join(" "))}`
 }
 
-const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string): string => {
+const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string, host?: PrismantisHost): string => {
   const styledRows = artRows(art, source, theme)
   const rows = styledRows.map((row) => `${indent}${codeSpan(row)}`)
   const artWidth = Math.max(0, ...art.text.split("\n").map(width))
@@ -609,7 +611,7 @@ const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: 
     parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
     if (isOrcaSession()) parts.push({ label: "▣ open", url: pngUrl(styledRows, artWidth, true) })
   }
-  const links = copyLinksRow(theme, parts, artWidth, indent)
+  const links = copyLinksRow(theme, workingButtons(parts, host), artWidth, indent)
   return [...(links ? [links] : []), ...rows].join("  \n") + "\n"
 }
 
@@ -664,12 +666,21 @@ export const shortenEdgeLabels = (source: string, max: number): string =>
  * with a warning code span appended, mirroring upstream drawDiagrams notes.
  */
 export const createDiagramMarkdownTransformer =
-  (getTheme: () => DiagramTheme | undefined): MarkdownTransformer =>
-  (markdown, context) => {
+  (getTheme: () => DiagramTheme | undefined): MarkdownTransformer => {
+  const cached = createBlockCache()
+  return (markdown, context) => {
     if (!DIAGRAM_SURFACES.has(context.messageType)) return markdown
     if (!/mermaid/i.test(markdown)) return markdown
+    const host = context.prismantis
+    if (host?.mermaid === "off" || (host?.mermaid === "final" && context.isStreaming)) return markdown
     const theme = getTheme()
     if (!theme) return markdown
+    const lookNow = () => [
+      ...[...new Set(Object.values(DIAGRAM_TOKENS))].map((token) => theme.fg(token, "")),
+      workingButtons([{ url: "pi-copy:" }, { url: "pi-png-open:" }], host).length,
+      isOrcaSession(),
+    ].join()
+    let look: string | undefined
     const columns = Number.isFinite(context.availableWidth) ? context.availableWidth : DEFAULT_COLUMNS
     const lines = splitLines(markdown)
     const out: string[] = []
@@ -700,35 +711,32 @@ export const createDiagramMarkdownTransformer =
         return text.slice(Math.min(indent.length, /^ */.exec(text)![0].length))
       })
       const source = body.join("\n")
-      let narrowest = Infinity
-      let chosen: ChartArt | null = null
-      for (const max of [Infinity, 24, 12]) {
-        const candidate = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), false, columns, PIE_COLORS)
-        const wide = candidate === null ? Infinity : artWidth(candidate.text)
-        narrowest = Math.min(narrowest, wide)
-        if (candidate === null || wide > columns - 2) continue
-        chosen = candidate
-        break
-      }
-      if (!chosen) {
-        if (context.isStreaming) {
-          out.push(raw)
-        } else {
-          const kind = unsupportedKind(source)
-          const warning = kind
-            ? `${kind} diagrams draw as source for now`
-            : narrowest === Infinity
-              ? "diagram failed to render"
-              : `diagram is ${narrowest} cols, ${columns - 2} fit`
-          out.push(withWarning(raw, theme, warning, indent))
+      look ??= lookNow()
+      out.push(cached(look, `${columns}\0${context.isStreaming}\0${raw}`, () => {
+        let narrowest = Infinity
+        for (const max of [Infinity, 24, 12]) {
+          const candidate = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), false, columns, PIE_COLORS)
+          const wide = candidate === null ? Infinity : artWidth(candidate.text)
+          narrowest = Math.min(narrowest, wide)
+          if (candidate !== null && wide <= columns - 2) return renderRows(candidate, source, theme, indent, host)
         }
-      } else {
-        out.push(renderRows(chosen, source, theme, indent))
-      }
+        if (context.isStreaming) return raw
+        const builtIn = host?.renderMermaid(raw)
+        if (builtIn !== undefined) return builtIn
+        const kind = unsupportedKind(source)
+        const warning = kind
+          ? `${kind} diagrams draw as source for now`
+          : narrowest === Infinity
+            ? "diagram failed to render"
+            : `diagram is ${narrowest} cols, ${columns - 2} fit`
+        // The zero-width space keeps pi's own Mermaid pass, which runs next, from adding a second warning.
+        return withWarning(host ? raw.replace(/mermaid/i, "$&\u200b") : raw, theme, warning, indent)
+      }))
       at = end + 1
     }
     return out.join("")
   }
+}
 
 // ---- GitHub alerts ----
 
@@ -763,7 +771,8 @@ export const createAlertMarkdownTransformer =
   (getTheme: () => DiagramTheme | undefined): MarkdownTransformer =>
   (markdown, context) => {
     if (!DIAGRAM_SURFACES.has(context.messageType)) return markdown
-    if (!markdown.includes("[!")) return markdown
+    // Patched pi draws alerts with their lists, code and links; code-span rows are for the ones that do not.
+    if (context.prismantis?.alerts || !markdown.includes("[!")) return markdown
     const theme = getTheme()
     if (!theme) return markdown
     const lines = splitLines(markdown)
