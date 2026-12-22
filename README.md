@@ -174,7 +174,8 @@ verify`, smoke-installs in a scratch prefix, then `npm install -g`s the patched 
 macOS loads the hourly launchd agent `com.prismantis-pi.auto-update`. The `prismantis-pi` extension
 also calls `update.sh --hook` from `session_start` (throttled hourly, detached) as the pi analogue of
 calico-claude's SessionStart hook. The updater self-heals an official npm overwrite (missing
-`(prismantis)` marker) on its next run.
+`(prismantis)` marker) on its next run. When the installed pi is newer than the latest patched release,
+it keeps that version until a patched release catches up; `update.sh --force` installs the patched one anyway.
 
 ### Watchers / auto-repair
 

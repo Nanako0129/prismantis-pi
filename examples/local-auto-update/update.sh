@@ -176,7 +176,17 @@ if [[ "$MODE" == "--check" ]]; then
   exit 0
 fi
 
+# True when the x.y.z of $1 is newer than that of $2. Anything unparsable is not newer.
+version_newer() {
+  "$NODE_BIN" -e '
+    const [a, b] = process.argv.slice(1).map((v) => /^(\d+)\.(\d+)\.(\d+)(?:-|$)/.exec(v)?.slice(1).map(Number));
+    const i = a && b ? a.findIndex((n, k) => n !== b[k]) : -1;
+    process.exit(i >= 0 && a[i] > b[i] ? 0 : 1);
+  ' "$1" "$2"
+}
+
 market_ok=1
+cur=""
 if [[ -x "$PI_BIN" || -n "$(command -v "$PI_BIN" 2>/dev/null)" ]]; then
   cur="$("$PI_BIN" --version 2>/dev/null || true)"
   if [[ "$cur" == *"(prismantis)"* ]]; then market_ok=1; else market_ok=0; fi
@@ -185,6 +195,12 @@ fi
 installed_tag="$(cat "$INSTALLED_TAG_FILE" 2>/dev/null || true)"
 if [[ "$installed_tag" == "$TAG" && "$FORCE" != "1" && "$market_ok" == "1" ]]; then
   log "up to date: $TAG"
+  exit 0
+fi
+# A new upstream pi can be out before its patched release; replacing it would silently downgrade the user.
+cur_version="${cur%% *}"
+if [[ "$FORCE" != "1" ]] && version_newer "$cur_version" "$VERSION"; then
+  log "installed pi $cur_version is newer than the latest patched release $VERSION; keeping it (--force installs $TAG)"
   exit 0
 fi
 if [[ "$market_ok" == "0" ]]; then log "installed pi is missing the (prismantis) marker (official npm install?); reinstalling"; fi
