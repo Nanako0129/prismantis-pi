@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { extname, isAbsolute, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 
 export const MAX_INLINE_MEDIA_BYTES = 14 * 1024 * 1024 // ~14 MiB raw (~18.7 MiB base64, safely under 20 MB body cap)
 export const MAX_OPENAI_AUDIO_BYTES = 35 * 1024 * 1024 // ~35 MiB raw (~47 MiB data URL, under 50 MiB OpenAI cap)
@@ -166,11 +167,41 @@ export const detectMediaFromBytes = (header: Uint8Array, filePath = ""): MediaIn
   return EXT_MIME_MAP[ext]
 }
 
-export const resolveMediaPath = (inputPath: string, cwd: string): string => {
-  const trimmed = inputPath.trim()
+const UNICODE_SPACES = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/gu
+
+const placePath = (spelling: string, cwd: string): string => {
+  if (spelling.startsWith("file://")) {
+    try {
+      return fileURLToPath(spelling)
+    } catch {
+      return spelling
+    }
+  }
   const expanded =
-    trimmed === "~" ? homedir() : trimmed.startsWith("~/") ? join(homedir(), trimmed.slice(2)) : trimmed
+    spelling === "~" ? homedir() : spelling.startsWith("~/") ? join(homedir(), spelling.slice(2)) : spelling
   return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
+}
+
+/** The first spelling of a path that exists, tried like pi's own read tool does; else the path without its `@`. */
+export const resolveMediaPath = (
+  inputPath: string,
+  cwd: string,
+  exists: (filePath: string) => boolean = existsSync,
+): string => {
+  const trimmed = inputPath.trim()
+  // Models copy the "@" of an "@file" mention into the path; a name that really starts with "@" is tried first.
+  const bare = trimmed.replace(/^@(?=.)/u, "")
+  const placed = [...new Set([trimmed, bare])].map((spelling) => placePath(spelling, cwd))
+  const plain = placePath(bare, cwd)
+  const forms = (value: string): string[] => {
+    // macOS screenshots: U+202F before AM/PM, decomposed accents, a curly apostrophe.
+    const narrow = value.replace(/ (AM|PM)\./giu, "\u202f$1.")
+    const curly = value.replaceAll("'", "\u2019")
+    const both = narrow.replaceAll("'", "\u2019")
+    return [value, narrow, curly, both].flatMap((form) => [form, form.normalize("NFD")])
+  }
+  const candidates = new Set([...placed, ...forms(plain), ...forms(plain.replace(UNICODE_SPACES, " "))])
+  return [...candidates].find((candidate) => exists(candidate)) ?? plain
 }
 
 export const googleMimeType = (mimeType: string): string =>
@@ -518,12 +549,27 @@ const getAuthHeader = (auth: MediaAuthResult, provider: string): string => {
   throw new Error(auth.error || `No Authorization credential available for "${provider}".`)
 }
 
+/** Our own headers over whatever else the provider's auth needs, whose names may differ in case. */
+const requestHeaders = (auth: MediaAuthResult, own: Record<string, string>): Record<string, string> => {
+  const taken = new Set(Object.keys(own).map((name) => name.toLowerCase()))
+  return {
+    ...Object.fromEntries(Object.entries(auth.headers ?? {}).filter(([name, value]) => value != null && !taken.has(name.toLowerCase()))),
+    ...own,
+  }
+}
+
 const buildTrimArgs = (start?: string, end?: string): string[] => {
   const args: string[] = []
   if (start) args.push("-ss", start)
   if (end) args.push("-to", end)
   return args
 }
+
+/** Longest time spent on a full-quality clip before falling back to the small profiles. */
+const CLIP_BUDGET_MS = 30_000
+const EMPTY_OUTPUT = /output file is empty|empty output/iu
+
+const videoArgs = (vf: string, crf: string): string[] => ["-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", crf]
 
 const prepareMediaPayload = async (
   filePath: string,
@@ -557,104 +603,83 @@ const prepareMediaPayload = async (
     )
   }
 
+  const outputs: { file: string; mimeType: string; args: string[]; budgetMs?: number }[] =
+    info.kind === "audio"
+      ? ["32k", "16k"].map((bitrate) => ({
+          file: `audio-${bitrate}.mp3`,
+          mimeType: "audio/mpeg",
+          args: ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", bitrate],
+        }))
+      : [
+          // A trimmed clip is often short enough to keep every frame; long ones run into the size or time bound.
+          ...(needsTrim
+            ? [
+                {
+                  file: "clip.mp4",
+                  mimeType: "video/mp4",
+                  args: [
+                    ...videoArgs("scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "23"),
+                    ...["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-fs", String(limit + 1024 * 1024)],
+                  ],
+                  budgetMs: CLIP_BUDGET_MS,
+                },
+              ]
+            : []),
+          // Then 640px @ 1fps, then 480px @ 0.5fps.
+          ...[
+            { file: "v1.mp4", vf: "scale='min(640,iw)':-2,fps=1,format=yuv420p", crf: "32", abr: "32k" },
+            { file: "v2.mp4", vf: "scale='min(480,iw)':-2,fps=0.5,format=yuv420p", crf: "36", abr: "24k" },
+          ].map(({ file, vf, crf, abr }) => ({
+            file,
+            mimeType: "video/mp4",
+            args: [
+              ...videoArgs(vf, crf),
+              ...["-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", abr, "-movflags", "+faststart"],
+            ],
+          })),
+        ]
+
+  const emptyRange = (what: string) =>
+    new Error(
+      `No ${what} between start=${start ?? "0"} and end=${end ?? "the end of the file"}. The file may be shorter than that${info.kind === "video" ? ", or its picture may not change there" : ""}; pass other times.`,
+    )
+  // A seek past the end of an Ogg file lands on its last second, so its range is cut after decoding instead.
+  const isOgg = info.mimeType === "audio/ogg" || info.mimeType === "audio/opus"
+  const range = buildTrimArgs(start, end)
+  const input = isOgg ? ["-i", filePath, ...range] : [...range, "-i", filePath]
   const tmpDir = mkdtempSync(join(tmpdir(), "prismantis-media-"))
   try {
-    const trimArgs = buildTrimArgs(start, end)
-    if (info.kind === "audio") {
-      const bitrates = ["32k", "16k"]
-      let lastError = ""
-      for (const bitrate of bitrates) {
-        const outPath = join(tmpDir, `audio-${bitrate}.mp3`)
-        const res = await deps.runFfmpeg([
-          ...trimArgs,
-          "-i",
-          filePath,
-          "-vn",
-          "-ac",
-          "1",
-          "-ar",
-          "16000",
-          "-c:a",
-          "libmp3lame",
-          "-b:a",
-          bitrate,
-          outPath,
-        ], signal)
-        if (!res.ok) {
-          lastError = res.error ?? "unknown ffmpeg error"
-          continue
-        }
-        const data = deps.readFile(outPath)
-        if (data.length <= limit) {
-          return {
-            data,
-            mimeType: "audio/mpeg",
-            sentBytes: data.length,
-            originalBytes,
-            transcoded: true,
-            trimmed: needsTrim,
-          }
-        }
-      }
-      throw new Error(
-        lastError
-          ? `ffmpeg audio transcode failed: ${lastError}`
-          : `Audio still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
-      )
-    }
-
-    // Video: try 640px @ 1fps, then 480px @ 0.5fps.
-    const profiles = [
-      { name: "v1", vf: "scale='min(640,iw)':-2,fps=1,format=yuv420p", crf: "32", abr: "32k" },
-      { name: "v2", vf: "scale='min(480,iw)':-2,fps=0.5,format=yuv420p", crf: "36", abr: "24k" },
-    ]
     let lastError = ""
-    for (const p of profiles) {
-      const outPath = join(tmpDir, `${p.name}.mp4`)
-      const res = await deps.runFfmpeg([
-        ...trimArgs,
-        "-i",
-        filePath,
-        "-vf",
-        p.vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        p.crf,
-        "-c:a",
-        "aac",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-b:a",
-        p.abr,
-        "-movflags",
-        "+faststart",
-        outPath,
-      ], signal)
+    for (const { file, mimeType, args, budgetMs } of outputs) {
+      const outPath = join(tmpDir, file)
+      const budget = budgetMs === undefined ? undefined : AbortSignal.timeout(budgetMs)
+      let res: FfmpegResult
+      try {
+        res = await deps.runFfmpeg(
+          // Without the flag ffmpeg reports success for a range past the end and writes a file with no media in it.
+          [...input, "-abort_on", "empty_output", ...args, outPath],
+          budget && signal ? AbortSignal.any([signal, budget]) : (budget ?? signal),
+        )
+      } catch (error) {
+        if (signal?.aborted || !budget?.aborted) throw error
+        continue
+      }
       if (!res.ok) {
         lastError = res.error ?? "unknown ffmpeg error"
+        if (needsTrim && EMPTY_OUTPUT.test(lastError)) throw emptyRange(info.kind)
         continue
       }
       const data = deps.readFile(outPath)
-      if (data.length <= limit) {
-        return {
-          data,
-          mimeType: "video/mp4",
-          sentBytes: data.length,
-          originalBytes,
-          transcoded: true,
-          trimmed: needsTrim,
-        }
+      if (data.length > limit) {
+        lastError = ""
+        continue
       }
+      return { data, mimeType, sentBytes: data.length, originalBytes, transcoded: true, trimmed: needsTrim }
     }
     throw new Error(
       lastError
-        ? `ffmpeg video transcode failed: ${lastError}`
-        : `Video still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
+        ? `ffmpeg ${info.kind} transcode failed: ${lastError}`
+        : `${info.kind === "audio" ? "Audio" : "Video"} still exceeds ${formatMiB(limit)} after compression. Pass start/end to analyze a shorter segment.`,
     )
   } finally {
     try {
@@ -683,7 +708,7 @@ export const readMedia = async (
     exists: deps.exists ?? existsSync,
   }
 
-  const filePath = resolveMediaPath(params.path, cwd)
+  const filePath = resolveMediaPath(params.path, cwd, fileOps.exists)
   if (!fileOps.exists(filePath)) {
     throw new Error(`Media file not found: ${filePath}`)
   }
@@ -703,7 +728,8 @@ export const readMedia = async (
 
   const target = selectMediaTarget(registry, info.kind, params.provider ?? "auto", params.model, activeModel)
   // Before the transcode, so an expired login fails at once.
-  const authHeader = getAuthHeader(await registry.getApiKeyAndHeaders(target.model), target.provider)
+  const auth = await registry.getApiKeyAndHeaders(target.model)
+  const authHeader = getAuthHeader(auth, target.provider)
   const prepared = await prepareMediaPayload(filePath, info, target.provider, params.start, params.end, fileOps, signal)
   const base64Data = prepared.data.toString("base64")
   const defaultPrompt =
@@ -722,11 +748,11 @@ export const readMedia = async (
       const baseUrl = (target.model.baseUrl || DEFAULT_GOOGLE_BASE_URL).replace(/\/+$/u, "")
       const res = await fetchFn(`${baseUrl}/interactions:createPerUserQuota`, {
         method: "POST",
-        headers: {
+        headers: requestHeaders(auth, {
           Authorization: authHeader,
           Accept: "text/event-stream",
           "Content-Type": "application/json",
-        },
+        }),
         body: JSON.stringify(buildGoogleRequest(target.model.id, { kind: info.kind, mimeType: prepared.mimeType }, base64Data, prompt, processing)),
         signal: combinedSignal,
       })
@@ -759,14 +785,14 @@ export const readMedia = async (
     const accountId = extractChatGptAccountId(authHeader)
     const res = await fetchFn(`${baseUrl}/codex/responses`, {
       method: "POST",
-      headers: {
+      headers: requestHeaders(auth, {
         Authorization: authHeader,
         Accept: "text/event-stream",
         "Content-Type": "application/json",
         ...(accountId ? { "chatgpt-account-id": accountId } : {}),
         "OpenAI-Beta": "responses=experimental",
         originator: "pi",
-      },
+      }),
       body: JSON.stringify(buildOpenAiAudioRequest(target.model.id, prepared.mimeType, base64Data, prompt)),
       signal: combinedSignal,
     })
