@@ -52,7 +52,9 @@ const writeClipboard = (text: string): boolean => {
             ["xsel", ["--clipboard", "--input"]],
           ]
   for (const [cmd, args] of candidates) {
-    const res = spawnSync(cmd, args, { input: text, encoding: "utf8", timeout: 4000 })
+    // wl-copy and xclip leave a process behind to serve the clipboard. It inherits our stdout and stderr, so piping
+    // those would make spawnSync wait for it until the timeout and report a failure.
+    const res = spawnSync(cmd, args, { input: text, stdio: ["pipe", "ignore", "ignore"], timeout: 4000 })
     if (!res.error && res.status === 0) return true
   }
   return false
