@@ -101,10 +101,11 @@ log "repo=$REPO node=$NODE_BIN npm=$NPM_BIN pi_bin=$PI_BIN"
 # --- single-flight lock (efficiency only) ---
 if [[ "$MODE" != "--check" && "$MODE" != "--hook" ]]; then
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    lock_age=0
-    if [[ -f "$LOCK_FILE" ]]; then
-      lock_age=$(( $(date +%s) - $(stat -f %m "$LOCK_FILE" 2>/dev/null || stat -c %Y "$LOCK_FILE" 2>/dev/null || date +%s) ))
-    fi
+    # A run killed between mkdir and writing the pid leaves only the directory. GNU stat first: it answers "-f %m" with
+    # file system details, while BSD stat prints nothing for "-c".
+    lock="$LOCK_FILE"
+    [[ -f "$lock" ]] || lock="$LOCK_DIR"
+    lock_age=$(( $(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || date +%s) ))
     if (( lock_age < THROTTLE_SECONDS )); then log "another update is running; skip"; exit 0; fi
     rm -rf "$LOCK_DIR"
     mkdir "$LOCK_DIR" 2>/dev/null || exit 0
@@ -241,17 +242,38 @@ GOT="$("$SCRATCH/bin/pi" --version 2>/dev/null || true)"
 [[ "$GOT" == "${VERSION} (prismantis)" ]] || fail "scratch build version mismatch: expected '${VERSION} (prismantis)', got '$GOT'"
 log "scratch install verified: $GOT"
 
+# Put back the release that was installed before, when its tarball is still cached.
+roll_back() {
+  local prev="$RELEASES_DIR/${installed_tag}.tgz"
+  if [[ -z "$installed_tag" || "$installed_tag" == "$TAG" || ! -f "$prev" ]]; then
+    prev="$(ls -1t "$RELEASES_DIR"/*.tgz 2>/dev/null | grep -v "/${TAG}\.tgz$" | head -n 1 || true)"
+  fi
+  if [[ -z "$prev" ]]; then log "no earlier tarball to roll back to"; return; fi
+  if "$NPM_BIN" install -g --no-audit --no-fund "$prev" >/dev/null 2>&1 &&
+    [[ "$("$PI_BIN" --version 2>/dev/null || true)" == *"(prismantis)"* ]]; then
+    basename "$prev" .tgz > "$INSTALLED_TAG_FILE"
+    log "rolled back to $(basename "$prev" .tgz)"
+  else
+    log "rolling back to $(basename "$prev" .tgz) failed"
+  fi
+}
+
 # Global install over the existing @earendil-works/pi-coding-agent (npm-release delivery).
-if ! "$NPM_BIN" install -g --no-audit --no-fund "$TARBALL" >/dev/null 2>&1; then
+# The tag must name what is really installed: a stale one makes every later run report "up to date".
+rm -f "$INSTALLED_TAG_FILE"
+if ! "$NPM_BIN" install -g --no-audit --no-fund "$TARBALL" > "$TMP_DIR/npm.log" 2>&1; then
+  tail -n 5 "$TMP_DIR/npm.log" >&2
+  # npm may have removed the old package already. With the version unchanged the tag stays unknown: rebuilds of one
+  # version print the same text.
+  if [[ -z "$cur" || "$("$PI_BIN" --version 2>/dev/null || true)" != "$cur" ]]; then roll_back; fi
   fail "npm install -g failed"
 fi
 mkdir -p "$RELEASES_DIR"
 cp -f "$TARBALL" "$RELEASES_DIR/${TAG}.tgz"
 GOT="$("$PI_BIN" --version 2>/dev/null || true)"
 if [[ "$GOT" != "${VERSION} (prismantis)" ]]; then
-  log "post-install version check failed: got '$GOT'; rolling back if a previous tarball exists"
-  prev="$(ls -1t "$RELEASES_DIR"/*.tgz 2>/dev/null | grep -v "/${TAG}\.tgz$" | head -n 1 || true)"
-  if [[ -n "$prev" ]]; then "$NPM_BIN" install -g --no-audit --no-fund "$prev" >/dev/null 2>&1 || true; fi
+  log "post-install version check failed: got '$GOT'"
+  roll_back
   fail "post-install verification failed"
 fi
 printf '%s\n' "$TAG" > "$INSTALLED_TAG_FILE"
