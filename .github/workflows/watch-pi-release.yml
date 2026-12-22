@@ -99,7 +99,13 @@ jobs:
           if [ -z "$TAG" ]; then
             echo "no release to compare"
           else
-            BUILT_FROM="$(gh release download "$TAG" --pattern metadata.txt --output - 2>/dev/null | sed -n 's/^source_commit=//p' | head -1 || true)"
+            # A failed download must stop here: "current" would hide a stale build until the next change.
+            METADATA=""
+            ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            if grep -qx metadata.txt <<< "$ASSETS"; then
+              METADATA="$(gh release download "$TAG" --pattern metadata.txt --output -)"
+            fi
+            BUILT_FROM="$(sed -n 's/^source_commit=//p' <<< "$METADATA" | sed -n 1p)"
             if [ -z "$BUILT_FROM" ]; then
               echo "$TAG records no source_commit; treating as current"
             elif ! git cat-file -e "${BUILT_FROM}^{commit}" 2>/dev/null; then
@@ -117,9 +123,29 @@ jobs:
           # keep NON_BUILD_PATHS documented for future non-build edits
           : "$NON_BUILD_PATHS"
 
+      # Without this a broken build runs, and alerts, every 15 minutes. Two attempts a day per commit leave room for
+      # a network failure and outlive an outage. A new commit starts over, and patch-pi.yml can always be run by hand.
+      - name: Check for repeated failures
+        if: steps.active.outputs.skip != 'true' && (steps.releases.outputs.found == 'false' || steps.stale.outputs.stale == '1')
+        id: attempts
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          FAILED="$(gh run list --workflow "$PATCH_WORKFLOW_FILE" --commit "$GITHUB_SHA" --limit 50 --json conclusion,createdAt,displayTitle \
+            --jq "[.[] | select(.displayTitle == \"Patch pi $VERSION\" and (.conclusion | IN(\"failure\", \"timed_out\", \"startup_failure\")) and (.createdAt | fromdateiso8601) > (now - 86400))] | length")"
+          if [ "$FAILED" -ge 2 ]; then
+            echo "::warning::$PATCH_WORKFLOW_FILE failed $FAILED times in 24 hours for pi $VERSION at ${GITHUB_SHA:0:7}; waiting for a new commit or the end of that day. Run it by hand to retry sooner."
+            echo "give_up=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "give_up=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Preflight patch against the new version
         id: preflight
-        if: steps.active.outputs.skip != 'true' && (steps.releases.outputs.found == 'false' || steps.stale.outputs.stale == '1')
+        if: steps.attempts.outputs.give_up == 'false'
         continue-on-error: true
         env:
           VERSION: ${{ steps.latest.outputs.version }}
@@ -134,7 +160,7 @@ jobs:
           exit 1
 
       - name: Dispatch patch workflow
-        if: steps.active.outputs.skip != 'true' && (steps.releases.outputs.found == 'false' || steps.stale.outputs.stale == '1') && steps.preflight.outcome == 'success'
+        if: steps.preflight.outcome == 'success'
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}

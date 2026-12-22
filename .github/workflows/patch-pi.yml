@@ -1,10 +1,12 @@
 name: Patch pi Release
+# watch-pi-release.yml counts failed runs by this title.
+run-name: Patch pi ${{ inputs.version }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Upstream @earendil-works/pi-coding-agent version (for example 1.10.0)"
+        description: "Upstream @earendil-works/pi-coding-agent version (for example 1.11.0)"
         required: true
         type: string
       force:
@@ -78,7 +80,7 @@ jobs:
           VERSION: ${{ github.event.inputs.version }}
         run: |
           set -euo pipefail
-          npm install -g "@earendil-works/pi-coding-agent@${VERSION}" >/dev/null 2>&1
+          npm install -g "@earendil-works/pi-coding-agent@${VERSION}" >/dev/null
           node --test tests/*.test.mjs
 
       - name: Build patched pi npm tarball

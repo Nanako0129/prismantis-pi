@@ -2,18 +2,16 @@
 # Build a patched @earendil-works/pi-coding-agent npm tarball from upstream v<version>
 # source with patches/pi.patch applied.
 #
-# Usage: bash scripts/build-pi-release.sh --version 1.10.0 [--out work/dist] [--skip-tests]
+# Usage: bash scripts/build-pi-release.sh --version 1.11.0 [--out work/dist] [--preflight]
 set -euo pipefail
 
 VERSION=""
 OUT="work/dist"
-SKIP_TESTS=false
 PREFLIGHT_ONLY=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
-    --skip-tests) SKIP_TESTS=true; shift ;;
     --preflight) PREFLIGHT_ONLY=true; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
@@ -43,8 +41,9 @@ echo "==> Applying patches/pi.patch"
 (
   cd "$SRC"
   # git apply works outside a repository for plain unified diffs; fall back to patch(1).
-  if ! git apply --whitespace=nowarn "$PATCH" 2>/dev/null; then
-    patch -p1 --batch --forward < "$PATCH"
+  # No fuzz there: a hunk placed by guesswork can build and still be wrong.
+  if ! git apply --whitespace=nowarn "$PATCH"; then
+    patch -p1 --batch --forward -F 0 < "$PATCH"
   fi
 )
 
@@ -58,11 +57,7 @@ echo "==> Installing dependencies"
 npm ci --ignore-scripts --no-audit --no-fund
 
 echo "==> Building pi"
-if [[ "$SKIP_TESTS" == "true" ]]; then
-  npm run build
-else
-  npm run build
-fi
+npm run build
 
 echo "==> Bundling patched @earendil-works/pi-tui into standalone @earendil-works/pi-coding-agent staging dir"
 (cd packages/tui && npm pack --pack-destination "$WORK" >/dev/null)
@@ -106,7 +101,11 @@ mv -f "$TARBALL" "$FINAL"
 
 echo "==> Smoke-testing the packed tarball"
 PREFIX="$WORK/prefix"
-npm install -g --prefix "$PREFIX" --no-audit --no-fund "$FINAL" >/dev/null 2>&1
+npm install -g --prefix "$PREFIX" --no-audit --no-fund "$FINAL" > "$WORK/smoke-npm.log" 2>&1 || {
+  cat "$WORK/smoke-npm.log" >&2
+  echo "Installing the packed tarball failed" >&2
+  exit 1
+}
 GOT="$("$PREFIX/bin/pi" --version)"
 echo "    pi --version => $GOT"
 if [[ "$GOT" != "${VERSION} (prismantis)" ]]; then
