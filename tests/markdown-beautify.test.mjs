@@ -688,9 +688,30 @@ test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without
     const opened = InteractiveMode.prototype.getMarkdownTransformers.call(host)
       .reduce((text, step) => step(text, { messageType: "assistant", isStreaming: false, availableWidth: 80 }), `Hi\n\n\`\`\`mermaid\n${chart}`);
     assert.ok(opened.includes("Click me") && !targets(opened).includes(evil), JSON.stringify(opened));
+    const note = /an arrow label did not fit/;
     const cramped = draw("flowchart LR\nA -->|one| A\nA --> B -->|\"2 #lt; 4\"| B\nB -->|long back label| A\nC -->|zz| C", 200);
     for (const label of ["one", "2 < 4", "long back", "zz"])
-      assert.ok(cramped.includes(label) || /  \n`an arrow label did not fit[^\n]*`  \n$/.test(cramped), cramped);
+      assert.ok((cramped.includes(label) && !note.test(cramped)) || /  \n`an arrow label did not fit[^\n]*`  \n$/.test(cramped), cramped);
+    const times = (text, word) => text.split(word).length - 1;
+    const pipeline = [
+      "A[Build image] -->|success| B[Run unit tests]", "B -->|success| C[Deploy to staging]", "C -->|success| D[Deploy to production]",
+      "A -->|failure| E[Notify the team]", "B -->|failure| E", "C -->|failure| E",
+    ];
+    const deploy = draw(`flowchart LR\n${pipeline.join("\n")}`);
+    // Two arrows into "Notify" share a line there, so its label counts for both.
+    assert.ok(times(deploy, "success") === 3 && times(deploy, "failure") >= 2 && !note.test(deploy), deploy);
+    const retry = draw("flowchart TD\nA[Error] --> B{Retry?}\nB -->|yes, wait 5s| A\nB -->|no| C[Alert]\nC -->|yes, wait 5s| D");
+    assert.ok(times(retry, "yes, wait 5s") === 2 || note.test(retry), "a label pi cuts without saying so gets the note, although the same words show elsewhere");
+    const sizes = draw("flowchart TD\nA{Size} -->|< 1 KB| B[Inline]\nA -->|1 KB - 1 MB| C[File]\nA -->|> 1 MB| D[Object store]\nD -->|✓| E", 120);
+    for (const label of ["< 1 KB", "1 KB - 1 MB", "> 1 MB", "✓"]) assert.ok(sizes.includes(label), sizes);
+    assert.ok(!note.test(sizes), "no note when every label shows");
+    const wideLabel = draw('flowchart LR\nA[樣本] --> B["|x - mean of all samples|"]\nB -->|超過三個標準差以上的離群值| C[離群]', 50);
+    assert.ok(wideLabel.includes("|x - mean of all"), wideLabel);
+    assert.ok(/超過三個/.test(wideLabel) || note.test(wideLabel), wideLabel);
+    const started = process.cpuUsage().user;
+    draw(`flowchart LR\nA -- x${" ".repeat(60_000)}y --> B`);
+    draw(`flowchart LR\nA ${"-- a ".repeat(20_000)}`);
+    assert.ok(process.cpuUsage().user - started < 2_000_000, "time grows with the length, not its square");
     const talk = draw("sequenceDiagram\nA->>B: x |very long middle section text| y", 34);
     assert.ok(talk.includes("not drawn") && !talk.includes("m…"), "message text is never shortened");
     const rows = draw(chart).trimEnd().split("  \n").slice(1).map((row) => row.replace(/^`|`$/g, ""));

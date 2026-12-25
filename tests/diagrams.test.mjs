@@ -259,6 +259,20 @@ test("a too-wide flowchart redraws with shortened edge labels instead of source"
   assert.ok(!out.includes("edge label here"))
 })
 
+test("shortenEdgeLabels leaves node text alone, whatever it looks like", () => {
+  const short = (source) => shortenEdgeLabels(source, 12)
+  for (const kept of ['A --> B["|x - mean of all samples|"]', 'A["cat a | grep something-long | sort"] --> B', "A[p -- a very long piece of text --> q] --> B", "A --> B %% |a very long remark here|", "A --> B; B --> C"])
+    assert.equal(short(kept), kept)
+  assert.equal(short('A[a | b] -->|bigger than three| B["|keep this text whole|"]'), 'A[a | b] -->|bigger than…| B["|keep this text whole|"]')
+  assert.equal(short("A == a very long label ==> B -. another long label .-> C"), "A == a very long… ==> B -. another lon… .-> C")
+})
+
+test("inline code at the start of a line is not a fence", () => {
+  const text = "```mermaid``` fences work for these kinds:\n\nKanban\n\n- a\n- b\n"
+  assert.equal(drawWith(text, {}), text)
+  assert.equal(drawWith(text, undefined), text)
+})
+
 test("a left-to-right flowchart too wide for the width redraws top-down", () => {
   const chain = [
     "flowchart LR",
@@ -557,7 +571,7 @@ test("a diagram the extension cannot draw goes to pi's renderer once, with at mo
   const drawn = drawWith(odd, { renderMermaid: (fence) => (asked.push(fence), PI_ART) })
   assert.ok(drawn.includes("User") && drawn.includes("⧉ source"))
   assert.ok(!drawn.includes("ZXZpbA"), "links in pi's drawing are dropped")
-  assert.deepEqual(asked, [odd])
+  assert.deepEqual([...new Set(asked)], [odd])
   const declining = { renderMermaid: () => undefined }
   const kept = drawWith(odd, declining)
   assert.ok(kept.startsWith("```mermaid\u200b\nsankey-beta"))

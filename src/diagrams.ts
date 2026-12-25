@@ -652,7 +652,8 @@ const withWarning = (raw: string, theme: DiagramTheme, warning: string, indent =
 // ---- markdown fence scanning (same shape as figure.ts) ----
 
 // CommonMark: up to 3 spaces of indentation start a fence; 4+ is an indented code block.
-const FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*([\w+-]*)/
+// Backticks after a backtick run make it inline code: "```mermaid``` blocks are drawn".
+const FENCE = /^ {0,3}(`{3,}(?!.*`)|~{3,})[ \t]*([\w+-]*)/
 
 const closerOf = (run: string): RegExp => new RegExp(`^ {0,3}\\${run[0]}{${run.length},}[ \\t]*$`)
 
@@ -675,25 +676,112 @@ const splitLines = (markdown: string): string[] => {
 
 const isMermaidLang = (lang: string): boolean => lang.toLowerCase() === "mermaid"
 
-// Ported from mermaid.tsx shortenEdgeLabels. Exported for tests.
-const EDGE_LABEL = /(-[-.=]+\s*)"([^"\n]+)"(\s*[-.=]+>)|\|([^|\n]+)\|/g
-
 const cap = (label: string, max: number) => {
   const text = oneLine(label)
   const chars = graphemes(text)
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text
 }
 
-// Quotes stay in pairs: pi's renderer reads an open one to the end of the line and loses the arrow's target.
-const capPiped = (label: string, max: number) => {
-  const quoted = /^\s*"([^"]*)"\s*$/.exec(label)
-  return quoted ? `"${cap(quoted[1]!, max)}"` : cap(label, max)
+/** `text` runs from `start` to `end`; `gap` is where blanks before a `|label|` begin. */
+type ArrowLabel = { start: number; end: number; gap: number }
+
+const ARROW_TOKEN = /[-=]{2,}[>ox]?|-\.+(?:->?|-[ox])?/y
+const OPENERS = "[({"
+const CLOSERS = "])}"
+
+/**
+ * The arrow labels of a flowchart: `-->|text|`, `-- text -->`, `== text ==>`, `-. text .->`, with or without quotes. One
+ * pass over each line that steps over node text, where the same characters mean nothing.
+ */
+const arrowLabels = (source: string): ArrowLabel[] => {
+  const found: ArrowLabel[] = []
+  let from = 0
+  for (const line of source.split("\n")) {
+    const comment = line.indexOf("%%")
+    const stop = comment < 0 ? line.length : comment
+    const find = (text: string, at: number) => {
+      const hit = line.indexOf(text, at)
+      return hit < 0 || hit >= stop ? -1 : hit
+    }
+    let balanced = true
+    const unclosed = new Set<string>()
+    for (let i = 0; i < stop; ) {
+      const ch = line[i]!
+      if (ch === '"') {
+        const end = find('"', i + 1)
+        i = end < 0 ? stop : end + 1
+        continue
+      }
+      if (balanced && OPENERS.includes(ch)) {
+        let depth = 0
+        let at = i
+        for (; at < stop; at++) {
+          if (line[at] === '"') {
+            const end = find('"', at + 1)
+            if (end >= 0) at = end
+          } else if (OPENERS.includes(line[at]!)) depth++
+          else if (CLOSERS.includes(line[at]!) && --depth === 0) break
+        }
+        if (at < stop) i = at + 1
+        else {
+          balanced = false
+          i++
+        }
+        continue
+      }
+      ARROW_TOKEN.lastIndex = i
+      const token = ch === "-" || ch === "=" ? ARROW_TOKEN.exec(line)?.[0] : undefined
+      if (!token) {
+        i++
+        continue
+      }
+      const after = i + token.length
+      let at = after
+      while (at < stop && (line[at] === " " || line[at] === "\t")) at++
+      if (line[at] === "|") {
+        let end = at + 1
+        while (end < stop && (line[end] === " " || line[end] === "\t")) end++
+        const quote = line[end] === '"' ? find('"', end + 1) : -1
+        end = find("|", quote < 0 ? at + 1 : quote + 1)
+        if (end > at + 1) found.push({ start: from + at + 1, end: from + end, gap: from + after })
+        i = end < 0 ? stop : end + 1
+        continue
+      }
+      i = after
+      if (unclosed.has(token) || !/^(?:--|==|-\.)$/.test(token) || at >= stop) continue
+      // The text of `-- text -->` ends where the arrow goes on.
+      const rest = token === "-." ? ".-" : token
+      const quote = line[at] === '"' ? find('"', at + 1) : -1
+      const end = find(rest, quote < 0 ? at : quote + 1)
+      if (end < 0) unclosed.add(token)
+      else if (end > at && !line.slice(quote < 0 ? at : quote + 1, end).includes(";")) {
+        found.push({ start: from + at, end: from + end, gap: from + at })
+        i = end
+      }
+    }
+    from += line.length + 1
+  }
+  return found
 }
 
+const editLabels = (source: string, labels: readonly ArrowLabel[], edit: (text: string, label: ArrowLabel) => string): string => {
+  let out = ""
+  let at = 0
+  for (const label of labels) {
+    out += source.slice(at, label.start) + edit(source.slice(label.start, label.end), label)
+    at = label.end
+  }
+  return out + source.slice(at)
+}
+
+// Quotes stay in pairs: pi's renderer reads an open one to the end of the line and loses the arrow's target.
 export const shortenEdgeLabels = (source: string, max: number): string =>
-  source.replace(EDGE_LABEL, (_, open: string, quoted: string | undefined, close: string, piped: string | undefined) =>
-    quoted !== undefined ? `${open}"${cap(quoted, max)}"${close}` : `|${capPiped(piped!, max)}|`,
-  )
+  editLabels(source, arrowLabels(source), (text) => {
+    const [, before, quoted, after] = /^(\s*)"([^"]*)"(\s*)$/.exec(text) ?? []
+    if (quoted !== undefined) return `${before}"${cap(quoted, max)}"${after}`
+    const blanks = /\s$/.test(text) ? " " : ""
+    return `${cap(text, max)}${blanks}`
+  })
 
 // ---- pi's built-in renderer ----
 
@@ -717,8 +805,6 @@ const TAG_PAIR = /<(b|i|u|s|em|strong|del|code|small|sub|sup|span|mark)\b[^<>\n]
 
 // Tried in this order at each position, so quoted text and colors such as `fill:#333;` are passed over.
 const ENTITY_OR_STYLE = /((?:^|;)[ \t]*(?:style|classDef|linkStyle)[ \t][^;\n]*)|&(?:#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});|#(\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/gm
-// The end of any arrow: `-->`, `---`, `--o`, `--x`, `==>`, `-.->` and the longer forms.
-const SPACED_LABEL = /("[^"\n]*")|((?:--|==|\.-)[>ox]?)[ \t]+\|/g
 // In a class, a line that is only `#name;` is a protected member, not an entity.
 const MEMBER_START = /^\s*(?:[^\s:]+\s*:\s*)?$|\{\s*$/
 
@@ -735,8 +821,16 @@ const forBuiltIn = (source: string): { source: string; restore: (art: string) =>
   // Each pass opens one level of nesting; labels do not nest deeper than this.
   for (let level = 0; level < 4; level++) text = text.replace(TAG_PAIR, "$2")
   const kind = kindOf(source)
-  if (FLOW.test(kind))
-    text = text.replace(SPACED_LABEL, (m, quoted: string | undefined, arrow: string) => (quoted === undefined ? `${arrow}|` : m))
+  if (FLOW.test(kind)) {
+    let at = 0
+    let joined = ""
+    for (const { start, gap } of arrowLabels(text)) {
+      if (text[start - 1] !== "|") continue
+      joined += text.slice(at, gap)
+      at = start - 1
+    }
+    text = joined + text.slice(at)
+  }
   text = text.replace(ENTITY_OR_STYLE, (m, style: string | undefined, e: string | undefined, at: number, whole: string) => {
     if (style !== undefined) return m
     if (
@@ -786,22 +880,56 @@ const turnedDown = (source: string): string => {
   return head + source.slice(head.length).replace(SIDEWAYS, "$1TD")
 }
 
-const QUOTED_ARROW = /(?:--|==|-\.)[ \t]*"([^"\n]+)"[ \t]*(?:--|==|\.-)/g
-const DASHED_ARROW = /(?:--|==|-\.)[ \t]+([^\s"|<>=.;()[\]{}-][^"|<>\n;()[\]{}]*?)[ \t]+(?:--|==|\.-)/g
-const PIPED = /\|([^|\n]+)\|/g
+// The node an arrow leads to, read from the end of its label.
+const ARROW_TARGET = /^[|\s]*(?:[-=.]+[>ox]?(?=\s)|[-=.]+>?)?\s*([\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)*)/u
 
-/** Whether each arrow label is in the art. Pi leaves out one that has no room beside its arrow, and cuts long ones. */
-const labelsShown = (source: string, art: string): boolean => {
-  const code = source.replace(/%%[^\n]*/g, "")
-  // Text in quotes belongs to a node unless pipes or arrows are right around it.
-  const piped = code.replace(/(\|[ \t]*"[^"\n]*"[ \t]*\|)|"[^"\n]*"/g, (_m, label?: string) => label ?? "")
-  const plain = code.replace(/"[^"\n]*"/g, "")
-  // Letters and digits only: pi drops tags and swaps some signs.
-  const letters = (text: string) => text.replace(/<[^<>\n]*>/g, "").replace(/[^\p{L}\p{N}]/gu, "")
-  const shown = letters(art)
-  return [...code.matchAll(QUOTED_ARROW), ...piped.matchAll(PIPED), ...plain.matchAll(DASHED_ARROW)].every((m) =>
-    shown.includes([...letters(m[1]!)].slice(0, 8).join("")),
-  )
+/**
+ * Pi leaves out an arrow label that has no room beside its arrow, and says nothing. One character of each label goes in
+ * as a character of the same width that the source does not use, so the art shows which labels are there. The text after
+ * it must follow in the art as well, up to pi's own `…`: labels of neighbouring arrows can be drawn over each other.
+ * Arrows into one node that say the same are joined into one line with one label, so they count together.
+ */
+const markLabels = (source: string): { source: string; read: (art: string) => { text: string; complete: boolean } } => {
+  const used = new Set(source)
+  const marks = new Map<string, { first: string; rest: string | undefined; group: string }>()
+  // Private use is one column wide, Yi syllables are two. The shielded characters are in `used` or free either way.
+  const next = [0xf8ff, 0xa48c]
+  const mark = (columns: number): string | undefined => {
+    const [i, last] = columns === 2 ? [1, 0xa000] : [0, 0xe000]
+    while (next[i]! >= last && used.has(String.fromCharCode(next[i]!))) next[i]!--
+    return next[i]! < last ? undefined : String.fromCharCode(next[i]!--)
+  }
+  const marked = editLabels(source, arrowLabels(source), (text, { end }) => {
+    // Not inside a tag, and not a sign that pi may read as markup.
+    const plain = text.replace(/<[^<>\n]*>/g, (tag) => "\0".repeat(tag.length))
+    const at = /[^\0\s"'`<>&*_~|]/u.exec(plain)?.index ?? /[^\0\s"]/u.exec(plain)?.index
+    if (at === undefined) return text
+    const first = graphemes(text.slice(at, at + 40))[0]!
+    const sign = width(first) > 0 ? mark(width(first)) : undefined
+    if (sign === undefined) return text
+    const rest = text.slice(at + first.length).trimEnd().replace(/"$/, "").trimEnd()
+    const to = ARROW_TARGET.exec(source.slice(end, end + 120))?.[1]
+    const group = to === undefined ? sign : `${to}\0${text.trim()}`
+    // Where pi reads markup, only the mark itself says something.
+    marks.set(sign, { first, group, rest: /[<>&*_`"\\]/.test(rest) ? undefined : plainHeads(rest) })
+    return text.slice(0, at) + sign + text.slice(at + first.length)
+  })
+  return {
+    source: marked,
+    read: (art) => {
+      const whole = new Set<string>()
+      const text = art.replace(/[\ua000-\ua48c\ue000-\uf8ff]/g, (ch, at: number) => {
+        const label = marks.get(ch)
+        if (!label) return ch
+        const { first, rest, group } = label
+        let same = 0
+        while (rest !== undefined && same < rest.length && art[at + 1 + same] === rest[same]) same++
+        if (rest === undefined || same === rest.length || art[at + 1 + same] === "…") whole.add(group)
+        return first
+      })
+      return { text, complete: whole.size === new Set([...marks.values()].map((label) => label.group)).size }
+    },
+  }
 }
 
 /**
@@ -810,6 +938,13 @@ const labelsShown = (source: string, art: string): boolean => {
  */
 const hostArt = (source: string, columns: number, host: PrismantisHost): (ChartArt & { partial?: boolean }) | null => {
   const { source: clean, restore } = forBuiltIn(source)
+  const drawn = (text: string): string | null => {
+    try {
+      return builtInArt(host.renderMermaid(fenced(text)))
+    } catch {
+      return null
+    }
+  }
   const flow = FLOW.test(kindOf(source))
   const tried = new Set<string>()
   let partial: string | undefined
@@ -818,14 +953,13 @@ const hostArt = (source: string, columns: number, host: PrismantisHost): (ChartA
     for (const attempt of [labelled, turnedDown(labelled)]) {
       if (tried.has(attempt)) continue
       tried.add(attempt)
-      let text: string | null
-      try {
-        text = builtInArt(host.renderMermaid(fenced(attempt)))
-      } catch {
-        return null
-      }
-      if (text === null || artWidth(text) > columns) continue
-      if (!flow || labelsShown(attempt, text)) return { text: restore(text) }
+      const marked = flow ? markLabels(attempt) : undefined
+      const withMarks = marked ? drawn(marked.source) : null
+      // On syntax we read differently from pi, a mark can sit where pi expects something else.
+      const art = withMarks ?? drawn(attempt)
+      if (art === null || artWidth(art) > columns) continue
+      const { text, complete } = withMarks !== null && marked ? marked.read(art) : { text: art, complete: true }
+      if (complete) return { text: restore(text) }
       partial ??= restore(text)
     }
   }
