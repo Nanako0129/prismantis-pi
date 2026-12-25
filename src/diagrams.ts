@@ -3,6 +3,8 @@
  * (fork of NahumLitvin/prismantis, MIT). Draws ```mermaid fenced blocks as ANSI-colored
  * inline code spans for pi's Markdown renderer, using the vendored beautiful-mermaid ASCII
  * renderer plus the prismantis pie, gantt, quadrant, mindmap, journey, kanban and gitGraph art.
+ * On patched pi, flowchart, state, sequence, class and ER diagrams are laid out by pi's own renderer
+ * and only colored here.
  *
  * No runtime import from pi packages: theme colors arrive as a structural DiagramTheme whose
  * fg()/bold()/italic()/underline()/strikethrough() methods return styled text. Every style comes
@@ -266,7 +268,11 @@ const SIDEWAYS = /^(\s*(?:flowchart|graph)[ \t]+)(LR|RL)\b/
 const SUPPORTED =
   /^(flowchart|graph|statediagram(-v2)?|xychart(-beta)?|sequencediagram|classdiagram|erdiagram|pie|gantt|quadrantchart|mindmap|journey|kanban|gitgraph)$/i
 
-const kindOf = (source: string) => source.replace(/^(\s*%%[^\n]*\n)+/, "").trim().split(/[\s:]/)[0] ?? ""
+// What may stand before the diagram's own first line: comments, %%{init}%% directives and YAML frontmatter.
+const PREAMBLE = /^(?:\s*%%[^\n]*\n|\s*---[ \t]*\n[\s\S]*?\n[ \t]*---[ \t]*(?:\n|$))*/
+const FRONTMATTER = /^\s*---[ \t]*\n/
+
+const kindOf = (source: string) => source.replace(PREAMBLE, "").trim().split(/[\s:;]/)[0] ?? ""
 
 const unsupportedKind = (source: string): string | undefined => {
   const kind = kindOf(source)
@@ -288,7 +294,7 @@ const OWN: Record<string, ChartRenderer> = {
   gitgraph: gitGraphText,
 }
 
-const MERMAID_ENTITY = /#(\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/g
+const MERMAID_ENTITY = /(?<!&)#(\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/g
 const SHIELD = "[]{}()|<>\""
 const SHIELDED = /[\uf100-\uf109]/g
 const STYLE_LINE = /^\s*(?:style|classDef|linkStyle)\b/
@@ -381,6 +387,15 @@ const chartSeries = (source: string, ascii: boolean, columns: number): number[][
   )
 }
 
+// A regex for this rescans every run of blanks from each of its positions, which is quadratic on wide art.
+const trimBlanks = (line: string): string => {
+  let end = line.length
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--
+  return line.slice(0, end)
+}
+
+const plainHeads = (art: string): string => art.replace(/▶/g, "►").replace(/◀/g, "◄")
+
 const draw = (source: string, ascii: boolean, columns: number): string | null => {
   const isChart = /^\s*xychart/.test(source)
   const padded = padWide(source)
@@ -389,14 +404,18 @@ const draw = (source: string, ascii: boolean, columns: number): string | null =>
   return remember(textCache, key, () => {
     try {
       if (isChart) setChartSize(size.width, size.height)
-      const art = renderMermaidAscii(prepared(padded), { useAscii: ascii, colorMode: "none", paddingX: 3, paddingY: 1 })
-        .replace(/[ \t]+$/gm, "")
-        .trimEnd()
-        .replace(/▶/g, "►")
-        .replace(/◀/g, "◄")
-      return unshield(
+      const art = plainHeads(
+        renderMermaidAscii(prepared(padded), { useAscii: ascii, colorMode: "none", paddingX: 3, paddingY: 1 })
+          .split("\n")
+          .map(trimBlanks)
+          .join("\n")
+          .trimEnd(),
+      )
+      const text = unshield(
         (isChart ? labelBars(art, padded) : art.split("\n").filter((l) => !/^[\s│|]*$/.test(l)).join("\n")).replaceAll(PAD, ""),
       )
+      // The vendored parser skips lines it does not know, so a diagram can come out with nothing in it.
+      return /\S/.test(text) ? text : null
     } catch {
       return null
     }
@@ -406,9 +425,17 @@ const draw = (source: string, ascii: boolean, columns: number): string | null =>
 const mermaidArt = (source: string, ascii: boolean, columns: number, pieColors: number): ChartArt | null =>
   remember(fitted, `${ascii}:${columns}:${pieColors}:${source}`, () => {
     source = source.replace(INLINE_TAG, "")
-    if (source.length > 8000 || source.split("\n").length > MAX_LINES) return null
+    // The renderers here do not read frontmatter; pi's does.
+    if (source.length > 8000 || source.split("\n").length > MAX_LINES || FRONTMATTER.test(source)) return null
     const own = OWN[kindOf(source).toLowerCase()]
-    if (own) return own(labelEntities(source, false), ascii, columns, pieColors)
+    if (own) {
+      try {
+        return own(labelEntities(source, false), ascii, columns, pieColors)
+      } catch {
+        // One bad chart must not keep the rest of the message from being drawn.
+        return null
+      }
+    }
     const art = draw(source, ascii, columns)
     const text =
       art === null || artWidth(art) <= columns - 2 || !SIDEWAYS.test(source)
@@ -599,7 +626,7 @@ const copyLinksRow = (
   return `${indent}${codeSpan(pad + parts.map((part) => copyLink(theme, part.label, part.text, part.url)).join(" "))}`
 }
 
-const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string, host?: PrismantisHost): string => {
+const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: string, host: PrismantisHost | undefined, columns: number): string => {
   const styledRows = artRows(art, source, theme)
   const rows = styledRows.map((row) => `${indent}${codeSpan(row)}`)
   const artWidth = Math.max(0, ...art.text.split("\n").map(width))
@@ -611,7 +638,9 @@ const renderRows = (art: ChartArt, source: string, theme: DiagramTheme, indent: 
     parts.push({ label: "▣ png", url: pngUrl(styledRows, artWidth) })
     if (isOrcaSession()) parts.push({ label: "▣ open", url: pngUrl(styledRows, artWidth, true) })
   }
-  const links = copyLinksRow(theme, workingButtons(parts, host), artWidth, indent)
+  const buttons = [...workingButtons(parts, host)]
+  while (buttons.length > 0 && width(buttons.map((part) => part.label).join(" ")) > columns) buttons.pop()
+  const links = copyLinksRow(theme, buttons, artWidth, indent)
   return [...(links ? [links] : []), ...rows].join("  \n") + "\n"
 }
 
@@ -655,10 +684,117 @@ const cap = (label: string, max: number) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text
 }
 
+// Quotes stay in pairs: pi's renderer reads an open one to the end of the line and loses the arrow's target.
+const capPiped = (label: string, max: number) => {
+  const quoted = /^\s*"([^"]*)"\s*$/.exec(label)
+  return quoted ? `"${cap(quoted[1]!, max)}"` : cap(label, max)
+}
+
 export const shortenEdgeLabels = (source: string, max: number): string =>
   source.replace(EDGE_LABEL, (_, open: string, quoted: string | undefined, close: string, piped: string | undefined) =>
-    quoted !== undefined ? `${open}"${cap(quoted, max)}"${close}` : `|${cap(piped!, max)}|`,
+    quoted !== undefined ? `${open}"${cap(quoted, max)}"${close}` : `|${capPiped(piped!, max)}|`,
   )
+
+// ---- pi's built-in renderer ----
+
+/**
+ * Kinds pi's own renderer draws first. The vendored one skips syntax it does not know without a word, which loses nodes
+ * and arrows, and it only reads ASCII ids.
+ */
+const BUILT_IN_FIRST = /^(flowchart|graph|statediagram(-v2)?|sequencediagram|classdiagram|erdiagram)$/i
+
+const spanContent = (row: string): string | undefined => {
+  const span = /^(`+)([\s\S]*)\1$/.exec(row)
+  if (!span) return undefined
+  const inner = span[2]!
+  const spaced = inner.length > 2 && inner.startsWith(" ") && inner.endsWith(" ") && (inner[1] === "`" || inner.at(-2) === "`")
+  return spaced ? inner.slice(1, -1) : inner
+}
+
+/** Pairs only: `Vec<Span>` and `Function<S, U>` are types, not markup. */
+const TAG_PAIR = /<(b|i|u|s|em|strong|del|code|small|sub|sup|span|mark)\b[^<>\n]*>([^<>\n]*)<\/\1\s*>/gi
+
+// Tried in this order at each position, so quoted text and colors such as `fill:#333;` are passed over.
+const ENTITY_OR_STYLE = /((?:^|;)[ \t]*(?:style|classDef|linkStyle)[ \t][^;\n]*)|&(?:#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});|#(\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/gm
+const SPACED_LABEL = /("[^"\n]*")|(-->|-\.->|==>|---|-\.-|===)[ \t]+\|/g
+
+/**
+ * The little pi's renderer needs beyond the source itself: it does not read `#quot;` entities or a space before
+ * `|label|`, ends a message at the `;` of `&#39;`, and shows tags in messages (`<br>` is a space in its boxes). Decoded ASCII goes in as private-use characters the source does not use, or a
+ * decoded `;` or `"` would be read as syntax; `restore` puts the text back into the drawing.
+ */
+const forBuiltIn = (source: string): { source: string; restore: (art: string) => string } => {
+  let base = 0xe000
+  const taken = (at: number) => [...source].some((ch) => ch.charCodeAt(0) >= at && ch.charCodeAt(0) < at + 0x80)
+  while (base < 0xf880 && taken(base)) base += 0x80
+  let text = source.replace(/<br\s*\/?>[ \t]*/gi, " ")
+  // Each pass opens one level of nesting; labels do not nest deeper than this.
+  for (let level = 0; level < 4; level++) text = text.replace(TAG_PAIR, "$2")
+  if (/^(flowchart|graph)$/i.test(kindOf(source)))
+    text = text.replace(SPACED_LABEL, (m, quoted: string | undefined, arrow: string) => (quoted === undefined ? `${arrow}|` : m))
+  text = text.replace(ENTITY_OR_STYLE, (m, style: string | undefined, e: string | undefined) => {
+    if (style !== undefined) return m
+    const entity = e === undefined ? m : /^\d/.test(e) ? `&#${e};` : `&${e};`
+    const ch = decodeEntities(entity)
+    if (ch === entity) return m
+    // A line break would end the statement, and a private-use character could be taken for one of ours.
+    return ch
+      .replace(/\s/g, " ")
+      .replace(/[\ue000-\uf8ff]/g, "\ufffd")
+      .replace(/[ -~]/g, (c) => String.fromCharCode(base + c.charCodeAt(0)))
+  })
+  return {
+    source: text,
+    restore: (art) =>
+      art.replace(/[\ue000-\uf8ff]/g, (ch) => {
+        const code = ch.charCodeAt(0) - base
+        return code >= 0x20 && code < 0x7f ? String.fromCharCode(code) : ch
+      }),
+  }
+}
+
+// CONTROL gives up on long sequences, and a link target can be of any length.
+const LINK = /\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)/g
+
+/** The plain art in pi's drawing (one code span per row). Its colors and links are dropped: a reply chooses link targets. */
+const builtInArt = (drawn: string | undefined): string | null => {
+  if (!drawn) return null
+  const rows = drawn.replace(/\n$/, "").split("  \n").map(spanContent)
+  if (rows.some((row) => row === undefined)) return null
+  const text = rows.map((row) => trimBlanks(row!.replace(LINK, "").replace(CONTROL, "").replace(/^\u00a0$/, ""))).join("\n").trimEnd()
+  return /\S/.test(text) ? plainHeads(text) : null
+}
+
+const fenced = (source: string): string => {
+  const run = "`".repeat(Math.max(2, ...Array.from(source.matchAll(/`+/g), (match) => match[0].length)) + 1)
+  return `${run}mermaid\n${source}\n${run}\n`
+}
+
+const turnedDown = (source: string): string => {
+  const head = PREAMBLE.exec(source)![0]
+  return head + source.slice(head.length).replace(SIDEWAYS, "$1TD")
+}
+
+/** Let pi draw it: as written, then top-down, then with shorter edge labels. Null when pi declines them all. */
+const hostArt = (source: string, columns: number, host: PrismantisHost): ChartArt | null => {
+  const { source: clean, restore } = forBuiltIn(source)
+  const tried = new Set<string>()
+  for (const max of [Infinity, 24, 12]) {
+    const labelled = max === Infinity ? clean : shortenEdgeLabels(clean, max)
+    for (const attempt of [labelled, turnedDown(labelled)]) {
+      if (tried.has(attempt)) continue
+      tried.add(attempt)
+      let text: string | null
+      try {
+        text = builtInArt(host.renderMermaid(fenced(attempt)))
+      } catch {
+        return null
+      }
+      if (text !== null && artWidth(text) <= columns) return { text: restore(text) }
+    }
+  }
+  return null
+}
 
 /**
  * Replace top-level ```mermaid fenced blocks with ANSI-colored inline code spans (one per art row,
@@ -710,27 +846,36 @@ export const createDiagramMarkdownTransformer =
         const text = stripEol(line)
         return text.slice(Math.min(indent.length, /^ */.exec(text)![0].length))
       })
-      const source = body.join("\n")
+      // Escape sequences in a label would reach the terminal: colors, clipboard writes, links that look like our buttons.
+      const source = body.join("\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
       look ??= lookNow()
       out.push(cached(look, `${columns}\0${context.isStreaming}\0${raw}`, () => {
+        // The zero-width space keeps pi's own Mermaid pass, which runs next, from drawing it or adding a second warning.
+        const kept = (warning: string) =>
+          withWarning(host ? raw.replace(/mermaid/i, "$&\u200b") : raw, theme, warning, indent)
+        const pi = typeof host?.renderMermaid === "function" ? host : undefined
+        if (pi && BUILT_IN_FIRST.test(kindOf(source))) {
+          const art = hostArt(source, columns, pi)
+          if (art) return renderRows(art, source, theme, indent, host, columns)
+          return context.isStreaming ? raw : kept(`diagram not drawn: unsupported syntax or wider than ${columns} columns`)
+        }
         let narrowest = Infinity
         for (const max of [Infinity, 24, 12]) {
           const candidate = mermaidArt(max === Infinity ? source : shortenEdgeLabels(source, max), false, columns, PIE_COLORS)
           const wide = candidate === null ? Infinity : artWidth(candidate.text)
           narrowest = Math.min(narrowest, wide)
-          if (candidate !== null && wide <= columns - 2) return renderRows(candidate, source, theme, indent, host)
+          if (candidate !== null && wide <= columns - 2) return renderRows(candidate, source, theme, indent, host, columns)
         }
         if (context.isStreaming) return raw
-        const builtIn = host?.renderMermaid(raw)
-        if (builtIn !== undefined) return builtIn
+        const builtIn = pi && hostArt(source, columns, pi)
+        if (builtIn) return renderRows(builtIn, source, theme, indent, host, columns)
         const kind = unsupportedKind(source)
         const warning = kind
           ? `${kind} diagrams draw as source for now`
           : narrowest === Infinity
             ? "diagram failed to render"
             : `diagram is ${narrowest} cols, ${columns - 2} fit`
-        // The zero-width space keeps pi's own Mermaid pass, which runs next, from adding a second warning.
-        return withWarning(host ? raw.replace(/mermaid/i, "$&\u200b") : raw, theme, warning, indent)
+        return kept(warning)
       }))
       at = end + 1
     }

@@ -20,7 +20,7 @@ Assistant text sits on a full-width `toolPendingBg` card (`thinking` keeps the d
 
 ### Mermaid diagrams (13 kinds)
 
-Flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, and xychart-beta render through prismantis' ANSI renderer with `⧉ source`, `⧉ art`, `▣ png`, and `▣ open`.
+Flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, and xychart-beta draw in the active theme with `⧉ source`, `⧉ art`, `▣ png`, and `▣ open`.
 
 ![Mermaid flowchart and state diagram](docs/images/03-mermaid-flow-state.png)
 
@@ -142,8 +142,8 @@ Not carried over (pi API boundary): code-block cards, table frame styles, prompt
 - `pi-copy:` and `pi-html:` OSC8 links are handled by pi itself (clicking copies text or rich HTML+TSV to the clipboard); the link carries a short id, so block size does not matter
 - banner headings (`┏━┓` H1 box, `━━━` H2 underline, no `### ` prefix on H3+), `•`/`◦` bullets, `[✓]` task strikethrough + progress bar, and inline number/path/emphasis highlighting
 - `▣ png` renders the drawn table/figure/diagram to a PNG with the active theme and copies it to the macOS clipboard (`pi-png:`); inside Orca, `▣ open` writes `.prismantis-pi/art-<hash>.png` inside the worktree once the art stops changing and links it as `file://…#L1`, so desktop opens it in Orca's image viewer and paired/mobile clients preview it from the worktree path (no focus steal on the host)
-- extension markdown transformers run before pi's built-in mermaid transformer, so prismantis-pi's own mermaid/chart renderer (ported from upstream prismantis: flowchart, state, sequence, class, ER, pie, gantt, quadrant, mindmap, journey, kanban, gitGraph, xychart) takes over
-- when that renderer cannot draw a diagram, pi's built-in one gets a try; `markdown.mermaid` (`off`, `final`, `streaming`) applies to both
+- extension markdown transformers run before pi's built-in mermaid transformer. Flowchart, state, sequence, class and ER diagrams are laid out by pi's built-in renderer, and prismantis-pi adds the colors and buttons; links inside a diagram are dropped. Pie, gantt, quadrant, mindmap, journey, kanban, gitGraph and xychart use prismantis-pi's own renderers (ported from upstream prismantis), and pi's gets a try when they fail
+- a diagram nothing can draw stays as source with one warning; `markdown.mermaid` (`off`, `final`, `streaming`) applies to both
 - GitHub alert blockquotes (`> [!NOTE]` etc.) get a colored `▌` bar and title, and keep the lists, links and code inside them (on stock pi the extension draws them as plain rows)
 - in `regular` TUI mode, where clicks never reach pi, the `pi-*:` buttons are not drawn (Orca's `▣ open` stays) and link targets are printed unless the terminal reports OSC8 support
 - `pi --version` reports `<version> (prismantis)`

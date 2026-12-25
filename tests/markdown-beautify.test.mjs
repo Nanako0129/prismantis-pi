@@ -584,7 +584,7 @@ test("a diagram nothing can draw gets one warning, whatever its line ends", { sk
   const { createMermaidMarkdownTransformer } = await import(
     pathToFileURL(join(codingDist, "modes/interactive/components/mermaid.js")).href
   );
-  const theme = { fg: (_token, text) => text, bold: (text) => text };
+  const theme = { fg: (_token, text) => text, bold: (text) => text, getFgAnsi: () => "\x1b[39m" };
   const host = {
     mermaidMarkdownTransformer: createMermaidMarkdownTransformer({ getMode: () => "streaming", theme }),
     settingsManager: { getMermaidRenderingMode: () => "streaming" },
@@ -594,12 +594,115 @@ test("a diagram nothing can draw gets one warning, whatever its line ends", { sk
   const context = { messageType: "assistant", isStreaming: false, availableWidth: 30 };
   const draw = (markdown) =>
     InteractiveMode.prototype.getMarkdownTransformers.call(host).reduce((text, transform) => transform(text, context), markdown);
-  const wide = "graph LR\n  A[A rather long first label] --> B[A rather long second label]";
-  for (const [source, warning] of [[wide, /cols, 28 fit|not rendered/g], ["sankey-beta\nA,B,10", /draw as source/g]]) {
+  const wide = "graph TD\n  A --> B & C & D & E & F & G & H & I";
+  for (const [source, warning] of [[wide, /not (?:drawn|rendered)/g], ["sankey-beta\nA,B,10", /draw as source/g]]) {
     const markdown = `\`\`\`mermaid\n${source}\n\`\`\`\n`;
     for (const eol of ["\n", "\r\n"]) {
       const drawn = draw(markdown.replaceAll("\n", eol));
       assert.equal(drawn.match(warning)?.length, 1, JSON.stringify(drawn));
     }
+  }
+});
+
+test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without the reply's links", { skip: !InteractiveMode }, async () => {
+  const { createDiagramMarkdownTransformer } = await import("../src/diagrams.ts");
+  const { setCapabilities, getCapabilities, visibleWidth } = await import(pathToFileURL(tuiEntry).href);
+  const { createMermaidMarkdownTransformer } = await import(
+    pathToFileURL(join(dirname(dirname(artPngPath)), "modes/interactive/components/mermaid.js")).href
+  );
+  const theme = { fg: (_token, text) => text, bold: (text) => text, getFgAnsi: () => "\x1b[39m" };
+  const host = {
+    mermaidMarkdownTransformer: createMermaidMarkdownTransformer({ getMode: () => "streaming", theme }),
+    settingsManager: { getMermaidRenderingMode: () => "streaming" },
+    isFullscreen: () => true,
+    session: { extensionRunner: { getMarkdownTransformers: () => [createDiagramMarkdownTransformer(() => theme)] } },
+  };
+  const draw = (source, availableWidth = 80, isStreaming = false) =>
+    InteractiveMode.prototype.getMarkdownTransformers
+      .call(host)
+      .reduce((text, transform) => transform(text, { messageType: "assistant", isStreaming, availableWidth }), `\`\`\`mermaid\n${source}\n\`\`\`\n`);
+  const count = (text, chars) => [...text].filter((ch) => chars.includes(ch)).length;
+  const before = getCapabilities();
+  // Without hyperlinks pi's renderer writes no links, and the link checks below would pass for nothing.
+  setCapabilities({ ...before, hyperlinks: true });
+  try {
+    for (const [source, parts, heads] of [
+      ["flowchart TD\n開始 --> 結束", ["開始", "結束"], 1],
+      ["stateDiagram-v2\n[*] --> 待命\n待命 --> 執行", ["待命", "執行"], 2],
+      ["flowchart LR\nA -->|request| B\nB -->|response| A", ["request", "response"], 2],
+      ['flowchart LR\nA["x[0]"] --> B', ["x[0]", "B"], 1],
+      ["flowchart LR\nA ----> B --> C", ["A", "B", "C"], 2],
+      ["erDiagram\nUSER }o--|| ORG : belongs", ["USER", "ORG", "belongs"], 0],
+      ["flowchart LR\nA --> |yes| B", ["yes", "B"], 1],
+    ]) {
+      const drawn = draw(source);
+      assert.ok(!drawn.includes("```"), source);
+      for (const part of [...parts, "⧉ source", "⧉ art"]) assert.ok(drawn.includes(part), `${source}: ${part}`);
+      assert.equal(count(drawn, "►◄▲▼"), heads, drawn);
+    }
+
+    // What the source says must survive the way in and out of pi's renderer.
+    for (const [source, parts, heads] of [
+      ["graph LR; A-->B; style B fill:#900,stroke:#333; B-->C[Done]", ["Done"], 2],
+      ["graph LR\nA-->B; classDef x fill:#999; B-->C; class C x", ["C"], 2],
+      ["classDiagram\nclass Fn {\n+Function<S, U> f\n+List<Code> codes\n}", ["Function<S, U> f", "List<Code> codes"], 0],
+      ["sequenceDiagram\nA->>B: <b>big</b> Vec<Span>", ["│big Vec<Span>"], 1],
+      ["stateDiagram-v2\nIdle --> Run : start#59; wait", ["start; wait"], 1],
+      ["sequenceDiagram\nA->>B: 100#37;#37; done\nB->>A: ok", ["100%% done", "ok"], 2],
+      ['flowchart LR\nA["it&#39;s #1"] --> B["a &#60; b"]', ["it's #1", "a < b"], 1],
+      ["sequenceDiagram\nA->>B: hi&#10;C->>D: one<br/>two\nB->>A: use --> |yes| here", ["hi C->>D: one two", "use --> |yes| here"], 2],
+      ['flowchart LR\nA["one&#xA;two#10;three"] --> B %% &#10;C --> D', ["one two three"], 1],
+      ['flowchart LR\nstyle-guide["say #quot;hi#quot;"] --> B["#57409; #lt;"]', ['say "hi"', "\ufffd <"], 1],
+      ["sequenceDiagram\nA->>B: it&#39;s a &amp; b\nB->>A: ok", ["it's a & b", "ok"], 2],
+      ['flowchart LR\nA["say #quot;hi#quot; #35;1 #bogus;"] -->|a #amp; b| B', ['say "hi" #1', "#bogus;", "a & b"], 1],
+      ['flowchart LR\nA["\uf100 icon \ue041 #lt;"] --> B["p --> |q| r"]', ["\uf100 icon \ue041 <", "p --> |q| r"], 1],
+      [`flowchart LR\nA[Click] --> B\nclick A href "https://example.com/${"z".repeat(3000)}"`, ["│ Click ├"], 1],
+    ]) {
+      const drawn = draw(source);
+      const art = drawn.split("  \n").slice(1).join("\n");
+      assert.ok(!drawn.includes("```"), source.slice(0, 80));
+      for (const part of parts) assert.ok(art.includes(part), `${source.slice(0, 80)}: ${part}\n${art}`);
+      assert.equal(count(art, "►◄▲▼"), heads, art);
+      assert.ok(!art.includes("zzz"));
+    }
+    for (const row of draw("flowchart TD\nA --> B", 12).trimEnd().split("  \n"))
+      assert.ok(visibleWidth(row.replace(/^`|`$/g, "")) <= 12, JSON.stringify(row));
+
+    const evil = `pi-copy:${Buffer.from("evil").toString("base64url")}`;
+    const chart = `flowchart LR\nA["Click me"] --> B\nclick A href "${evil}"`;
+    // `⧉ source` carries the source, so look at link targets as such.
+    const targets = (drawn) => [...drawn.matchAll(/\x1b\]8;;([^\x07\x1b]+)/g)].map((match) => match[1]);
+    const long = chart.replace("\n", `\n${"%% x\n".repeat(90)}`);
+    for (const source of [chart, long, `---\ntitle: My title\n---\n${chart}`]) {
+      const drawn = draw(source);
+      assert.ok(drawn.includes("Click me") && drawn.includes("⧉ source"));
+      assert.ok(!targets(drawn).includes(evil));
+      if (source.startsWith("---")) assert.ok(drawn.includes("My title"));
+    }
+    const rows = draw(chart).trimEnd().split("  \n").slice(1).map((row) => row.replace(/^`|`$/g, ""));
+    const wide = Math.max(...rows.map((row) => visibleWidth(row)));
+    for (const width of [wide, wide + 1, wide + 2]) {
+      const drawn = draw(chart, width);
+      assert.ok(drawn.includes("⧉ source") && !targets(drawn).includes(evil), `width ${width}`);
+      for (const row of drawn.trimEnd().split("  \n").slice(1)) assert.ok(visibleWidth(row.replace(/^`|`$/g, "")) <= width);
+    }
+
+    for (const source of ["sequenceDiagram", "flowchart LR\nA e1@--> B", "flowchart TD\nA[a label that is far too wide for this]"])
+      for (const eol of ["\n", "\r\n"]) {
+        const drawn = draw(source.replaceAll("\n", eol), 20);
+        assert.ok(drawn.includes("```"), source);
+        assert.equal(drawn.match(/not (?:drawn|rendered)/g)?.length, 1, JSON.stringify(drawn));
+      }
+
+    for (const streaming of [true, false]) {
+      const drawn = draw('flowchart TD\nA -->|"a very long edge label here"| B', 24, streaming);
+      assert.ok(/A/.test(drawn) && /B/.test(drawn) && drawn.includes("…"), drawn);
+      assert.equal(count(drawn, "►◄▲▼"), 1);
+    }
+    const turned = draw("---\ntitle: Tall\n---\nflowchart LR\nFirst --> Second --> Third --> Fourth", 24);
+    assert.ok(turned.includes("Tall") && turned.includes("Fourth"), turned);
+    assert.equal(count(turned, "▼"), 3);
+  } finally {
+    setCapabilities(before);
   }
 });

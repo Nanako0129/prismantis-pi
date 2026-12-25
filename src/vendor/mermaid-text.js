@@ -3053,10 +3053,16 @@ function parseXYChart(lines) {
     let allValues = series.flatMap((s) => s.data), min = Math.min(...allValues), max = Math.max(...allValues), span = max - min || 1;
     min = min - span * 0.1, max = max + span * 0.1, min > 0 && min < span * 0.5 && (min = 0), yAxis.range = { min, max };
   }
-  return yAxis.range || (yAxis.range = { min: 0, max: 100 }), { title, horizontal, xAxis, yAxis, series };
+  yAxis.range || (yAxis.range = { min: 0, max: 100 });
+  // prismantis-pi: an endless axis would make the drawing loops endless too.
+  if (!Number.isFinite(yAxis.range.max - yAxis.range.min)) throw new Error("xychart y-axis range is not finite");
+  return { title, horizontal, xAxis, yAxis, series };
 }
 function parseNumericArray(str) {
-  return str.split(",").map((s) => parseFloat(s.trim()));
+  // prismantis-pi: a trailing comma adds no value; NaN positions would never end the line drawing loops.
+  let values = str.replace(/,\s*$/, "").split(",").map((s) => parseFloat(s.trim()));
+  if (!values.every(Number.isFinite)) throw new Error("xychart data holds a value that is not a number");
+  return values;
 }
 
 // node_modules/beautiful-mermaid/src/xychart/colors.ts
@@ -3212,7 +3218,8 @@ function renderHorizontal(chart, ch, colorMode, theme) {
   let dataCount = getDataCount(chart);
   if (dataCount === 0) return "";
   let yRange = chart.yAxis.range, valueTicks = niceTickValues(yRange.min, yRange.max), catLabels = getCategoryLabels(chart, dataCount), catGutter = Math.max(...catLabels.map((l) => l.length)) + 1, plotW = Math.max(PLOT_WIDTH, 40), bandH = Math.max(2, Math.floor(PLOT_HEIGHT / dataCount)), plotH = bandH * dataCount, hasTitle = !!chart.title, hasYTitle = !!chart.yAxis.title, hasLegend = chart.series.length > 1, plotTop = (hasTitle ? 2 : 0) + (hasLegend ? 1 : 0), plotLeft = catGutter + 1, totalW = plotLeft + plotW + 2, totalH = plotTop + plotH + 2 + (hasYTitle ? 1 : 0), xAxisRow = plotTop + plotH, canvas = createCanvas(totalW, totalH), roles = createRoleCanvas(totalW, totalH), hexColors = createHexCanvas(totalW, totalH), seriesColors = getSeriesColors(chart.series.length, theme), valueToCol = (v) => {
-    let t = (v - yRange.min) / (yRange.max - yRange.min || 1);
+    // prismantis-pi: clamped to the axis like valueToRow, or one loop step runs per column beyond it.
+    let t = Math.min(1, Math.max(0, (v - yRange.min) / (yRange.max - yRange.min || 1)));
     return plotLeft + Math.round(t * (plotW - 1));
   }, bandMid = (i) => plotTop + Math.floor(bandH * (i + 0.5));
   hasTitle && writeText(canvas, roles, 0, Math.floor(totalW / 2 - chart.title.length / 2), chart.title, "text"), hasLegend && drawLegend(canvas, roles, hexColors, chart, hasTitle ? 1 : 0, totalW, ch, seriesColors);
@@ -3276,6 +3283,8 @@ function drawStaircaseLine(canvas, roles, data, bandCenter, valueToRow, plotTop,
     let displayRow = plotTop + (plotH - 1 - row);
     displayRow >= 0 && col >= plotLeft && col < plotLeft + plotTotalW && ![ch.bar, "\u2580", "\u2584"].includes(get(canvas, displayRow, col)) && set(canvas, roles, displayRow, col, char, "arrow", hexCanvas, hexColor);
   };
+  // prismantis-pi: loops toward a position that is not finite never end.
+  if (!points.every((p) => Number.isFinite(p.col) && Number.isFinite(p.row))) throw new Error("xychart point is not finite");
   if (points.length === 1) {
     drawAt(points[0].col, points[0].row, ch.hLine);
     return;
@@ -3317,6 +3326,8 @@ function drawHorizontalStaircaseLine(canvas, roles, data, bandMid, valueToCol, p
   })), drawAt = (row, col, char) => {
     row >= plotTop && row < plotTop + plotH && col >= plotLeft && col < plotLeft + plotW && set(canvas, roles, row, col, char, "arrow", hexCanvas, hexColor);
   };
+  // prismantis-pi: loops toward a position that is not finite never end.
+  if (!points.every((p) => Number.isFinite(p.col) && Number.isFinite(p.row))) throw new Error("xychart point is not finite");
   if (points.length === 1) {
     drawAt(points[0].row, points[0].col, ch.vLine);
     return;
@@ -3431,8 +3442,11 @@ function niceTickValues(min, max) {
   let rawInterval = range / 6, magnitude = Math.pow(10, Math.floor(Math.log10(rawInterval))), residual = rawInterval / magnitude, niceInterval;
   residual <= 1.5 ? niceInterval = magnitude : residual <= 3 ? niceInterval = 2 * magnitude : residual <= 7 ? niceInterval = 5 * magnitude : niceInterval = 10 * magnitude;
   let start = Math.ceil(min / niceInterval) * niceInterval, ticks = [];
-  for (let v = start; v <= max + niceInterval * 1e-3; v += niceInterval)
+  for (let v = start; v <= max + niceInterval * 1e-3; v += niceInterval) {
+    // prismantis-pi: where doubles are spaced wider than the interval, v stays the same and ticks pile up until memory ends.
+    if (v + niceInterval === v) throw new Error("xychart axis is finer than number precision");
     ticks.push(Math.round(v * 1e10) / 1e10);
+  }
   return ticks;
 }
 function formatTickValue(v) {
@@ -3468,6 +3482,8 @@ function renderMermaidASCII(text, options = {}) {
       return renderErAscii(text, config, colorMode, theme);
     default: {
       let parsed = parseMermaid(text);
+      // prismantis-pi: every edge costs two path searches and six canvases; pi's own renderer has the same limits.
+      if (parsed.nodes.size > 128 || parsed.edges.length > 512) throw new Error("diagram has too many nodes or edges");
       parsed.direction === "LR" || parsed.direction === "RL" ? config.graphDirection = "LR" : config.graphDirection = "TD";
       let graph = convertToAsciiGraph(parsed, config);
       return createMapping(graph), drawGraph(graph), parsed.direction === "BT" && (flipCanvasVertically(graph.canvas), flipRoleCanvasVertically(graph.roleCanvas)), canvasToString(graph.canvas, {
