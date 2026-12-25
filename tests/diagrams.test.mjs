@@ -267,6 +267,12 @@ test("shortenEdgeLabels leaves node text alone, whatever it looks like", () => {
   assert.equal(short("A == a very long label ==> B -. another long label .-> C"), "A == a very long… ==> B -. another lon… .-> C")
 })
 
+test("only flowchart arrow labels are shortened to make a diagram fit", () => {
+  const source = "sequenceDiagram\nA->>B: x -- a very long middle section of text -- y"
+  const out = createDiagramMarkdownTransformer(() => plainTheme())(`\`\`\`mermaid\n${source}\n\`\`\`\n`, context({ availableWidth: 40 }))
+  assert.ok(out.includes("a very long middle section of text") && !out.includes("…"), out)
+})
+
 test("inline code at the start of a line is not a fence", () => {
   const text = "```mermaid``` fences work for these kinds:\n\nKanban\n\n- a\n- b\n"
   assert.equal(drawWith(text, {}), text)

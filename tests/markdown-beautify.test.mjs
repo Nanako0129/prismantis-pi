@@ -708,9 +708,45 @@ test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without
     const wideLabel = draw('flowchart LR\nA[樣本] --> B["|x - mean of all samples|"]\nB -->|超過三個標準差以上的離群值| C[離群]', 50);
     assert.ok(wideLabel.includes("|x - mean of all"), wideLabel);
     assert.ok(/超過三個/.test(wideLabel) || note.test(wideLabel), wideLabel);
+    // Label forms, each drawn whole and without the note at 80 columns.
+    for (const [source, ...parts] of [
+      ["A -.-x |blocked| B[Database]", "blocked", "Database"],
+      ["A -. retry -.-> B", "retry"],
+      ["A -- yes ==> B[Long node name] --> C", "yes", "Long node name"],
+      ['A["100%% sure"] -->|a label| B', "100%% sure", "a label"],
+      ['A[5" pipe] -->|fits| B[6" pipe]', '5" pipe', "fits"],
+      ["A[:( failed] -->|retry| B[ok :)]", ":( failed", "retry"],
+      ['A -- say "hello there" now --> B', 'say "hello there" now'],
+      ["A -->|'yes'| B", "yes"],
+      ["A -->|retry\tlater\u200b now| B", "retry later now"],
+      ["A --> B --> C\nB -->|<token>| A", "<token>"],
+      ["A>note] -->|one| B:::hot -->|two| C@{ shape: cyl, label: \"d}b\" } -->|three| D", "one", "two", "three", "d}b"],
+      ["A --o|1..*| B", "1..*"],
+    ]) {
+      const drawn = draw(`flowchart LR\n${source}`);
+      for (const part of parts) assert.ok(drawn.split("  \n").slice(1).join("\n").includes(part), `${source}: ${part}\n${drawn}`);
+      assert.ok(!note.test(drawn), source);
+    }
+    // Whatever pi does with these, a label is whole or the note says so.
+    for (const [source, label] of [
+      ["flowchart TD\nA[Submit claim] --> B[Manager review]\nB -->|approved| C[Finance]\nC -->|amount > 10000| B\nC -->|approved| D[Pay out]", "amount > 10000"],
+      ['flowchart TD\nA --> B\nB --> C\nC -->|"金額 > 1000"| B', "金額 > 1000"],
+      ["flowchart TD\nA[Fetch page] --> B[Parse HTML]\nB --> C[Extract links]\nC --on new link--> A\nC --ok--> D[Save]\nB --on error--> E[Log]\nC --on error--> E\nA --on timeout--> E", "on timeout"],
+      ["stateDiagram-v2\nIdle --> Loading : fetch\nLoading --> Success : ok\nLoading --> Error : fail\nSuccess --> Idle : reset\nError --> Idle : dismiss", "dismiss"],
+      ["classDiagram\nCustomer --> Order : places\nOrder --> Item : has\nCustomer --> Item : wishes for", "wishes for"],
+    ]) {
+      const drawn = draw(source);
+      assert.ok(!drawn.includes("```") && (drawn.includes(label) || note.test(drawn)), drawn);
+    }
+    assert.ok(!note.test(draw('flowchart TD\nA --> B\nA --> C\nB -->|done| D[End]\nC -->|"done"| D')));
+    const calm = draw("stateDiagram-v2\n[*] --> Idle\nIdle --> Run : start\nRun --> [*] : stop");
+    assert.ok(calm.includes("start") && calm.includes("stop") && !note.test(calm), calm);
+    const titled = draw("---\ntitle: Build -- test -- deploy\n---\nflowchart LR\nA --> B");
+    assert.ok(titled.includes("Build -- test -- deploy") && !note.test(titled));
     const started = process.cpuUsage().user;
     draw(`flowchart LR\nA -- x${" ".repeat(60_000)}y --> B`);
     draw(`flowchart LR\nA ${"-- a ".repeat(20_000)}`);
+    draw(`flowchart TD\nA --> B\n${"-.;".repeat(25_000)} .-`);
     assert.ok(process.cpuUsage().user - started < 2_000_000, "time grows with the length, not its square");
     const talk = draw("sequenceDiagram\nA->>B: x |very long middle section text| y", 34);
     assert.ok(talk.includes("not drawn") && !talk.includes("m…"), "message text is never shortened");
