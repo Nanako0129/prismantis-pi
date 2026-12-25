@@ -232,7 +232,7 @@ const PART = /[▐▏▎▍▌▋▊▉]/
 
 const labelBars = (art: string, source: string): string => {
   const series = source.match(/^\s*(bar|line)\b.*$/gm) ?? []
-  const values = /^\s*bar\b[^[\n]*\[([^\]\n]*)\]/m.exec(source)?.[1]?.split(",").map((v) => v.trim())
+  const values = /^\s*bar\b[^[\n]*\[([^\]\n]*)\]/m.exec(source)?.[1]?.replace(/,\s*$/, "").split(",").map((v) => v.trim())
   if (series.length !== 1 || !values || /^\s*xychart(-beta)?\s+horizontal/m.test(source)) return art
   const grid = ["", ...art.split("\n")].map((l) => [...l])
   const gutter = (r: number) => /^\s*(-?[\d.]+)[┤┼]/.exec(grid[r]?.join("") ?? "")?.[1]
@@ -701,6 +701,7 @@ export const shortenEdgeLabels = (source: string, max: number): string =>
  * Kinds pi's own renderer draws first. The vendored one skips syntax it does not know without a word, which loses nodes
  * and arrows, and it only reads ASCII ids.
  */
+const FLOW = /^(flowchart|graph)$/i
 const BUILT_IN_FIRST = /^(flowchart|graph|statediagram(-v2)?|sequencediagram|classdiagram|erdiagram)$/i
 
 const spanContent = (row: string): string | undefined => {
@@ -716,7 +717,10 @@ const TAG_PAIR = /<(b|i|u|s|em|strong|del|code|small|sub|sup|span|mark)\b[^<>\n]
 
 // Tried in this order at each position, so quoted text and colors such as `fill:#333;` are passed over.
 const ENTITY_OR_STYLE = /((?:^|;)[ \t]*(?:style|classDef|linkStyle)[ \t][^;\n]*)|&(?:#\d{1,7}|#[xX][\da-fA-F]{1,6}|[A-Za-z][A-Za-z\d]{1,31});|#(\d{1,7}|[A-Za-z][A-Za-z\d]{1,31});/gm
-const SPACED_LABEL = /("[^"\n]*")|(-->|-\.->|==>|---|-\.-|===)[ \t]+\|/g
+// The end of any arrow: `-->`, `---`, `--o`, `--x`, `==>`, `-.->` and the longer forms.
+const SPACED_LABEL = /("[^"\n]*")|((?:--|==|\.-)[>ox]?)[ \t]+\|/g
+// In a class, a line that is only `#name;` is a protected member, not an entity.
+const MEMBER_START = /^\s*(?:[^\s:]+\s*:\s*)?$|\{\s*$/
 
 /**
  * The little pi's renderer needs beyond the source itself: it does not read `#quot;` entities or a space before
@@ -730,10 +734,17 @@ const forBuiltIn = (source: string): { source: string; restore: (art: string) =>
   let text = source.replace(/<br\s*\/?>[ \t]*/gi, " ")
   // Each pass opens one level of nesting; labels do not nest deeper than this.
   for (let level = 0; level < 4; level++) text = text.replace(TAG_PAIR, "$2")
-  if (/^(flowchart|graph)$/i.test(kindOf(source)))
+  const kind = kindOf(source)
+  if (FLOW.test(kind))
     text = text.replace(SPACED_LABEL, (m, quoted: string | undefined, arrow: string) => (quoted === undefined ? `${arrow}|` : m))
-  text = text.replace(ENTITY_OR_STYLE, (m, style: string | undefined, e: string | undefined) => {
+  text = text.replace(ENTITY_OR_STYLE, (m, style: string | undefined, e: string | undefined, at: number, whole: string) => {
     if (style !== undefined) return m
+    if (
+      e !== undefined && /^classdiagram/i.test(kind) && /^[A-Za-z]/.test(e) &&
+      /^[ \t]*(?:[\n}]|$)/.test(whole.slice(at + m.length, at + m.length + 80)) &&
+      MEMBER_START.test(whole.slice(Math.max(whole.lastIndexOf("\n", at) + 1, at - 200), at))
+    )
+      return m
     const entity = e === undefined ? m : /^\d/.test(e) ? `&#${e};` : `&${e};`
     const ch = decodeEntities(entity)
     if (ch === entity) return m
@@ -775,11 +786,34 @@ const turnedDown = (source: string): string => {
   return head + source.slice(head.length).replace(SIDEWAYS, "$1TD")
 }
 
-/** Let pi draw it: as written, then top-down, then with shorter edge labels. Null when pi declines them all. */
-const hostArt = (source: string, columns: number, host: PrismantisHost): ChartArt | null => {
+const QUOTED_ARROW = /(?:--|==|-\.)[ \t]*"([^"\n]+)"[ \t]*(?:--|==|\.-)/g
+const DASHED_ARROW = /(?:--|==|-\.)[ \t]+([^\s"|<>=.;()[\]{}-][^"|<>\n;()[\]{}]*?)[ \t]+(?:--|==|\.-)/g
+const PIPED = /\|([^|\n]+)\|/g
+
+/** Whether each arrow label is in the art. Pi leaves out one that has no room beside its arrow, and cuts long ones. */
+const labelsShown = (source: string, art: string): boolean => {
+  const code = source.replace(/%%[^\n]*/g, "")
+  // Text in quotes belongs to a node unless pipes or arrows are right around it.
+  const piped = code.replace(/(\|[ \t]*"[^"\n]*"[ \t]*\|)|"[^"\n]*"/g, (_m, label?: string) => label ?? "")
+  const plain = code.replace(/"[^"\n]*"/g, "")
+  // Letters and digits only: pi drops tags and swaps some signs.
+  const letters = (text: string) => text.replace(/<[^<>\n]*>/g, "").replace(/[^\p{L}\p{N}]/gu, "")
+  const shown = letters(art)
+  return [...code.matchAll(QUOTED_ARROW), ...piped.matchAll(PIPED), ...plain.matchAll(DASHED_ARROW)].every((m) =>
+    shown.includes([...letters(m[1]!)].slice(0, 8).join("")),
+  )
+}
+
+/**
+ * Let pi draw it: as written, then top-down, then with shorter arrow labels. Null when pi declines them all. `partial`
+ * marks a drawing in which pi left out an arrow label however short it was made.
+ */
+const hostArt = (source: string, columns: number, host: PrismantisHost): (ChartArt & { partial?: boolean }) | null => {
   const { source: clean, restore } = forBuiltIn(source)
+  const flow = FLOW.test(kindOf(source))
   const tried = new Set<string>()
-  for (const max of [Infinity, 24, 12]) {
+  let partial: string | undefined
+  for (const max of flow ? [Infinity, 24, 12] : [Infinity]) {
     const labelled = max === Infinity ? clean : shortenEdgeLabels(clean, max)
     for (const attempt of [labelled, turnedDown(labelled)]) {
       if (tried.has(attempt)) continue
@@ -790,10 +824,12 @@ const hostArt = (source: string, columns: number, host: PrismantisHost): ChartAr
       } catch {
         return null
       }
-      if (text !== null && artWidth(text) <= columns) return { text: restore(text) }
+      if (text === null || artWidth(text) > columns) continue
+      if (!flow || labelsShown(attempt, text)) return { text: restore(text) }
+      partial ??= restore(text)
     }
   }
-  return null
+  return partial === undefined ? null : { text: partial, partial: true }
 }
 
 /**
@@ -833,13 +869,15 @@ export const createDiagramMarkdownTransformer =
       const closer = closerOf(run)
       let end = at + 1
       while (end < lines.length && !closer.test(stripEol(lines[end]!))) end++
-      if (end >= lines.length || !isMermaidLang(lang)) {
+      // Markdown ends an open fence with the text, and pi would draw it, links included.
+      const open = end >= lines.length && !context.isStreaming && host !== undefined
+      if ((end >= lines.length && !open) || !isMermaidLang(lang)) {
         const stop = end < lines.length ? end + 1 : end
         out.push(lines.slice(at, stop).join(""))
         at = stop
         continue
       }
-      const raw = lines.slice(at, end + 1).join("")
+      const raw = open ? `${lines.slice(at).join("").replace(/\n?$/, "\n")}${run}\n` : lines.slice(at, end + 1).join("")
       const indent = /^ {0,3}/.exec(lines[at]!)?.[0] ?? ""
       // CommonMark strips up to the fence's indentation from each content line.
       const body = lines.slice(at + 1, end).map((line) => {
@@ -856,7 +894,10 @@ export const createDiagramMarkdownTransformer =
         const pi = typeof host?.renderMermaid === "function" ? host : undefined
         if (pi && BUILT_IN_FIRST.test(kindOf(source))) {
           const art = hostArt(source, columns, pi)
-          if (art) return renderRows(art, source, theme, indent, host, columns)
+          if (art) {
+            const rows = renderRows(art, source, theme, indent, host, columns)
+            return art.partial && !context.isStreaming ? withWarning(rows.replace(/\n$/, "  \n"), theme, "an arrow label did not fit; see ⧉ source", indent) : rows
+          }
           return context.isStreaming ? raw : kept(`diagram not drawn: unsupported syntax or wider than ${columns} columns`)
         }
         let narrowest = Infinity

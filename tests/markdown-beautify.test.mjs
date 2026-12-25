@@ -653,6 +653,11 @@ test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without
       ["sequenceDiagram\nA->>B: hi&#10;C->>D: one<br/>two\nB->>A: use --> |yes| here", ["hi C->>D: one two", "use --> |yes| here"], 2],
       ['flowchart LR\nA["one&#xA;two#10;three"] --> B %% &#10;C --> D', ["one two three"], 1],
       ['flowchart LR\nstyle-guide["say #quot;hi#quot;"] --> B["#57409; #lt;"]', ['say "hi"', "\ufffd <"], 1],
+      ['flowchart LR\nA --> B --> C\nC -->|"a very long quoted edge label"| A', ["a very long"], 3],
+      ["flowchart LR\nA --o |yes| B", ["yes"], 0],
+      ["flowchart LR\nA --x |no| B", ["no"], 0],
+      ["classDiagram\nclass A {\n#check;\n}\nA : #star;", ["#check", "#star"], 0],
+      ["classDiagram\nclass A\nA : #amp;x\nA : #35;y", ["&x", "#y"], 0],
       ["sequenceDiagram\nA->>B: it&#39;s a &amp; b\nB->>A: ok", ["it's a & b", "ok"], 2],
       ['flowchart LR\nA["say #quot;hi#quot; #35;1 #bogus;"] -->|a #amp; b| B', ['say "hi" #1', "#bogus;", "a & b"], 1],
       ['flowchart LR\nA["\uf100 icon \ue041 #lt;"] --> B["p --> |q| r"]', ["\uf100 icon \ue041 <", "p --> |q| r"], 1],
@@ -679,6 +684,15 @@ test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without
       assert.ok(!targets(drawn).includes(evil));
       if (source.startsWith("---")) assert.ok(drawn.includes("My title"));
     }
+    // An open fence runs to the end of the text; pi would draw it with its links.
+    const opened = InteractiveMode.prototype.getMarkdownTransformers.call(host)
+      .reduce((text, step) => step(text, { messageType: "assistant", isStreaming: false, availableWidth: 80 }), `Hi\n\n\`\`\`mermaid\n${chart}`);
+    assert.ok(opened.includes("Click me") && !targets(opened).includes(evil), JSON.stringify(opened));
+    const cramped = draw("flowchart LR\nA -->|one| A\nA --> B -->|\"2 #lt; 4\"| B\nB -->|long back label| A\nC -->|zz| C", 200);
+    for (const label of ["one", "2 < 4", "long back", "zz"])
+      assert.ok(cramped.includes(label) || /  \n`an arrow label did not fit[^\n]*`  \n$/.test(cramped), cramped);
+    const talk = draw("sequenceDiagram\nA->>B: x |very long middle section text| y", 34);
+    assert.ok(talk.includes("not drawn") && !talk.includes("m…"), "message text is never shortened");
     const rows = draw(chart).trimEnd().split("  \n").slice(1).map((row) => row.replace(/^`|`$/g, ""));
     const wide = Math.max(...rows.map((row) => visibleWidth(row)));
     for (const width of [wide, wide + 1, wide + 2]) {

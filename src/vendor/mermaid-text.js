@@ -3050,19 +3050,19 @@ function parseXYChart(lines) {
     }
   }
   if (!yAxis.range && series.length > 0) {
-    let allValues = series.flatMap((s) => s.data), min = Math.min(...allValues), max = Math.max(...allValues), span = max - min || 1;
+    let allValues = series.flatMap((s) => s.data).filter(Number.isFinite), min = Math.min(...allValues), max = Math.max(...allValues), span = max - min || 1;
     min = min - span * 0.1, max = max + span * 0.1, min > 0 && min < span * 0.5 && (min = 0), yAxis.range = { min, max };
   }
   yAxis.range || (yAxis.range = { min: 0, max: 100 });
+  // prismantis-pi: with every value missing there is nothing to draw.
+  if (series.length > 0 && !series.some((s) => s.data.some(Number.isFinite))) throw new Error("xychart has no numeric data");
   // prismantis-pi: an endless axis would make the drawing loops endless too.
   if (!Number.isFinite(yAxis.range.max - yAxis.range.min)) throw new Error("xychart y-axis range is not finite");
   return { title, horizontal, xAxis, yAxis, series };
 }
 function parseNumericArray(str) {
-  // prismantis-pi: a trailing comma adds no value; NaN positions would never end the line drawing loops.
-  let values = str.replace(/,\s*$/, "").split(",").map((s) => parseFloat(s.trim()));
-  if (!values.every(Number.isFinite)) throw new Error("xychart data holds a value that is not a number");
-  return values;
+  // prismantis-pi: a trailing comma adds no value; anything that is not a finite number is a gap (NaN).
+  return str.replace(/,\s*$/, "").split(",").map((s) => parseFloat(s.trim())).map((v) => Number.isFinite(v) ? v : NaN);
 }
 
 // node_modules/beautiful-mermaid/src/xychart/colors.ts
@@ -3283,14 +3283,16 @@ function drawStaircaseLine(canvas, roles, data, bandCenter, valueToRow, plotTop,
     let displayRow = plotTop + (plotH - 1 - row);
     displayRow >= 0 && col >= plotLeft && col < plotLeft + plotTotalW && ![ch.bar, "\u2580", "\u2584"].includes(get(canvas, displayRow, col)) && set(canvas, roles, displayRow, col, char, "arrow", hexCanvas, hexColor);
   };
-  // prismantis-pi: loops toward a position that is not finite never end.
-  if (!points.every((p) => Number.isFinite(p.col) && Number.isFinite(p.row))) throw new Error("xychart point is not finite");
+  // prismantis-pi: loops toward a position that is not finite never end, so a missing value leaves a gap in the line.
+  let known = (p) => p !== undefined && Number.isFinite(p.col) && Number.isFinite(p.row);
   if (points.length === 1) {
-    drawAt(points[0].col, points[0].row, ch.hLine);
+    known(points[0]) && drawAt(points[0].col, points[0].row, ch.hLine);
     return;
   }
+  points.forEach((p, i) => known(p) && !known(points[i - 1]) && !known(points[i + 1]) && drawAt(p.col, p.row, ch.hLine));
   for (let i = 0; i < points.length - 1; i++) {
     let p1 = points[i], p2 = points[i + 1];
+    if (!known(p1) || !known(p2)) continue;
     if (p1.row === p2.row) {
       for (let c = p1.col; c <= p2.col; c++)
         drawAt(c, p1.row, ch.hLine);
@@ -3326,14 +3328,16 @@ function drawHorizontalStaircaseLine(canvas, roles, data, bandMid, valueToCol, p
   })), drawAt = (row, col, char) => {
     row >= plotTop && row < plotTop + plotH && col >= plotLeft && col < plotLeft + plotW && set(canvas, roles, row, col, char, "arrow", hexCanvas, hexColor);
   };
-  // prismantis-pi: loops toward a position that is not finite never end.
-  if (!points.every((p) => Number.isFinite(p.col) && Number.isFinite(p.row))) throw new Error("xychart point is not finite");
+  // prismantis-pi: loops toward a position that is not finite never end, so a missing value leaves a gap in the line.
+  let known = (p) => p !== undefined && Number.isFinite(p.col) && Number.isFinite(p.row);
   if (points.length === 1) {
-    drawAt(points[0].row, points[0].col, ch.vLine);
+    known(points[0]) && drawAt(points[0].row, points[0].col, ch.vLine);
     return;
   }
+  points.forEach((p, i) => known(p) && !known(points[i - 1]) && !known(points[i + 1]) && drawAt(p.row, p.col, ch.vLine));
   for (let i = 0; i < points.length - 1; i++) {
     let p1 = points[i], p2 = points[i + 1];
+    if (!known(p1) || !known(p2)) continue;
     if (p1.col === p2.col) {
       for (let r = p1.row; r <= p2.row; r++)
         drawAt(r, p1.col, ch.vLine);

@@ -628,7 +628,10 @@ test("no chart or graph hangs or exhausts memory", async () => {
   const many = (name) => Array.from({ length: 200 }, (_, i) => name + i.toString(36)).join("&")
   const close = ["1735100000000000000, 1735100000000000256", "9007199254740989, 9007199254740995"]
   const cases = [
-    ["xychart-beta\nline [10, 20, null, 40]", "null"],
+    ["xychart-beta\nline [10, 20, null, 40]", "art"],
+    ["xychart-beta horizontal\nline [10, null, 30, 40]", "art"],
+    ["xychart-beta\nline [null, N/A]", "null"],
+    ["xychart-beta\ny-axis 0 --> 9\nline [1e999, null]", "null"],
     ["xychart-beta\nline [10, 20, 30,]", "art"],
     ["xychart-beta horizontal\nx-axis [a, b]\ny-axis 0 --> 100\nbar [50, 1e15]", "art"],
     ["xychart-beta horizontal\nx-axis [a, b]\ny-axis 0 --> 100\nline [50, 1e15]", "art"],
@@ -636,6 +639,15 @@ test("no chart or graph hangs or exhausts memory", async () => {
     [`flowchart TD\n${many("a")}-->${many("b")}`, "null"],
   ]
   for (let i = 0; i < cases.length; i += 3) await Promise.all(cases.slice(i, i + 3).map(([source, expect]) => inChild(source, expect)))
+})
+
+test("a missing value leaves a gap and the other values stay", () => {
+  const bars = mermaidText("xychart-beta\nx-axis [a, b, c]\ny-axis 0 --> 30\nbar [10, null, 20]")
+  assert.ok(/\b10\b/.test(bars) && /\b20\b/.test(bars) && /█/.test(bars), bars)
+  const columns = (art) => new Set(art.split("\n").flatMap((row) => [...row].flatMap((ch, x) => ("─│╭╮╰╯".includes(ch) && row.includes("┤") && x > 5 ? [x] : []))))
+  const line = (data) => columns(mermaidText(`xychart-beta\nx-axis [a, b, c, d]\ny-axis 0 --> 50\nline [${data}]`))
+  assert.ok(line("10, 20, null, 40").size < line("10, 20, 30, 40").size)
+  assert.ok(line("10, 20, null, 40").size > line("10, 20, null, null").size, "a value between gaps still shows")
 })
 
 test("a chart that throws leaves the other drawings in the message alone", () => {
