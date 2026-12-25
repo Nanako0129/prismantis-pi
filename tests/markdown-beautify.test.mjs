@@ -584,7 +584,7 @@ test("a diagram nothing can draw gets one warning, whatever its line ends", { sk
   const { createMermaidMarkdownTransformer } = await import(
     pathToFileURL(join(codingDist, "modes/interactive/components/mermaid.js")).href
   );
-  const theme = { fg: (_token, text) => text, bold: (text) => text };
+  const theme = { fg: (_token, text) => text, bold: (text) => text, getFgAnsi: () => "\x1b[39m" };
   const host = {
     mermaidMarkdownTransformer: createMermaidMarkdownTransformer({ getMode: () => "streaming", theme }),
     settingsManager: { getMermaidRenderingMode: () => "streaming" },
@@ -594,12 +594,204 @@ test("a diagram nothing can draw gets one warning, whatever its line ends", { sk
   const context = { messageType: "assistant", isStreaming: false, availableWidth: 30 };
   const draw = (markdown) =>
     InteractiveMode.prototype.getMarkdownTransformers.call(host).reduce((text, transform) => transform(text, context), markdown);
-  const wide = "graph LR\n  A[A rather long first label] --> B[A rather long second label]";
-  for (const [source, warning] of [[wide, /cols, 28 fit|not rendered/g], ["sankey-beta\nA,B,10", /draw as source/g]]) {
+  const wide = "graph TD\n  A --> B & C & D & E & F & G & H & I";
+  for (const [source, warning] of [[wide, /not (?:drawn|rendered)/g], ["sankey-beta\nA,B,10", /draw as source/g]]) {
     const markdown = `\`\`\`mermaid\n${source}\n\`\`\`\n`;
     for (const eol of ["\n", "\r\n"]) {
       const drawn = draw(markdown.replaceAll("\n", eol));
       assert.equal(drawn.match(warning)?.length, 1, JSON.stringify(drawn));
     }
+  }
+});
+
+test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without the reply's links", { skip: !InteractiveMode }, async () => {
+  const { createDiagramMarkdownTransformer } = await import("../src/diagrams.ts");
+  const { setCapabilities, getCapabilities, visibleWidth } = await import(pathToFileURL(tuiEntry).href);
+  const { createMermaidMarkdownTransformer } = await import(
+    pathToFileURL(join(dirname(dirname(artPngPath)), "modes/interactive/components/mermaid.js")).href
+  );
+  const theme = { fg: (_token, text) => text, bold: (text) => text, getFgAnsi: () => "\x1b[39m" };
+  const host = {
+    mermaidMarkdownTransformer: createMermaidMarkdownTransformer({ getMode: () => "streaming", theme }),
+    settingsManager: { getMermaidRenderingMode: () => "streaming" },
+    isFullscreen: () => true,
+    session: { extensionRunner: { getMarkdownTransformers: () => [createDiagramMarkdownTransformer(() => theme)] } },
+  };
+  const draw = (source, availableWidth = 80, isStreaming = false) =>
+    InteractiveMode.prototype.getMarkdownTransformers
+      .call(host)
+      .reduce((text, transform) => transform(text, { messageType: "assistant", isStreaming, availableWidth }), `\`\`\`mermaid\n${source}\n\`\`\`\n`);
+  const count = (text, chars) => [...text].filter((ch) => chars.includes(ch)).length;
+  const before = getCapabilities();
+  // Without hyperlinks pi's renderer writes no links, and the link checks below would pass for nothing.
+  setCapabilities({ ...before, hyperlinks: true });
+  try {
+    for (const [source, parts, heads] of [
+      ["flowchart TD\n開始 --> 結束", ["開始", "結束"], 1],
+      ["stateDiagram-v2\n[*] --> 待命\n待命 --> 執行", ["待命", "執行"], 2],
+      ["flowchart LR\nA -->|request| B\nB -->|response| A", ["request", "response"], 2],
+      ['flowchart LR\nA["x[0]"] --> B', ["x[0]", "B"], 1],
+      ["flowchart LR\nA ----> B --> C", ["A", "B", "C"], 2],
+      ["erDiagram\nUSER }o--|| ORG : belongs", ["USER", "ORG", "belongs"], 0],
+      ["flowchart LR\nA --> |yes| B", ["yes", "B"], 1],
+    ]) {
+      const drawn = draw(source);
+      assert.ok(!drawn.includes("```"), source);
+      for (const part of [...parts, "⧉ source", "⧉ art"]) assert.ok(drawn.includes(part), `${source}: ${part}`);
+      assert.equal(count(drawn, "►◄▲▼"), heads, drawn);
+    }
+
+    // What the source says must survive the way in and out of pi's renderer.
+    for (const [source, parts, heads] of [
+      ["graph LR; A-->B; style B fill:#900,stroke:#333; B-->C[Done]", ["Done"], 2],
+      ["graph LR\nA-->B; classDef x fill:#999; B-->C; class C x", ["C"], 2],
+      ["classDiagram\nclass Fn {\n+Function<S, U> f\n+List<Code> codes\n}", ["Function<S, U> f", "List<Code> codes"], 0],
+      ["sequenceDiagram\nA->>B: <b>big</b> Vec<Span>", ["│big Vec<Span>"], 1],
+      ["stateDiagram-v2\nIdle --> Run : start#59; wait", ["start; wait"], 1],
+      ["sequenceDiagram\nA->>B: 100#37;#37; done\nB->>A: ok", ["100%% done", "ok"], 2],
+      ['flowchart LR\nA["it&#39;s #1"] --> B["a &#60; b"]', ["it's #1", "a < b"], 1],
+      ["sequenceDiagram\nA->>B: hi&#10;C->>D: one<br/>two\nB->>A: use --> |yes| here", ["hi C->>D: one two", "use --> |yes| here"], 2],
+      ['flowchart LR\nA["one&#xA;two#10;three"] --> B %% &#10;C --> D', ["one two three"], 1],
+      ['flowchart LR\nstyle-guide["say #quot;hi#quot;"] --> B["#57409; #lt;"]', ['say "hi"', "\ufffd <"], 1],
+      ['flowchart LR\nA --> B --> C\nC -->|"a very long quoted edge label"| A', ["a very long"], 3],
+      ["flowchart LR\nA --o |yes| B", ["yes"], 0],
+      ["flowchart LR\nA --x |no| B", ["no"], 0],
+      ["classDiagram\nclass A {\n#check;\n}\nA : #star;", ["#check", "#star"], 0],
+      ["classDiagram\nclass A\nA : #amp;x\nA : #35;y", ["&x", "#y"], 0],
+      ["sequenceDiagram\nA->>B: it&#39;s a &amp; b\nB->>A: ok", ["it's a & b", "ok"], 2],
+      ['flowchart LR\nA["say #quot;hi#quot; #35;1 #bogus;"] -->|a #amp; b| B', ['say "hi" #1', "#bogus;", "a & b"], 1],
+      ['flowchart LR\nA["\uf100 icon \ue041 #lt;"] --> B["p --> |q| r"]', ["\uf100 icon \ue041 <", "p --> |q| r"], 1],
+      [`flowchart LR\nA[Click] --> B\nclick A href "https://example.com/${"z".repeat(3000)}"`, ["│ Click ├"], 1],
+    ]) {
+      const drawn = draw(source);
+      const art = drawn.split("  \n").slice(1).join("\n");
+      assert.ok(!drawn.includes("```"), source.slice(0, 80));
+      for (const part of parts) assert.ok(art.includes(part), `${source.slice(0, 80)}: ${part}\n${art}`);
+      assert.equal(count(art, "►◄▲▼"), heads, art);
+      assert.ok(!art.includes("zzz"));
+    }
+    for (const row of draw("flowchart TD\nA --> B", 12).trimEnd().split("  \n"))
+      assert.ok(visibleWidth(row.replace(/^`|`$/g, "")) <= 12, JSON.stringify(row));
+
+    const evil = `pi-copy:${Buffer.from("evil").toString("base64url")}`;
+    const chart = `flowchart LR\nA["Click me"] --> B\nclick A href "${evil}"`;
+    // `⧉ source` carries the source, so look at link targets as such.
+    const targets = (drawn) => [...drawn.matchAll(/\x1b\]8;;([^\x07\x1b]+)/g)].map((match) => match[1]);
+    const long = chart.replace("\n", `\n${"%% x\n".repeat(90)}`);
+    for (const source of [chart, long, `---\ntitle: My title\n---\n${chart}`]) {
+      const drawn = draw(source);
+      assert.ok(drawn.includes("Click me") && drawn.includes("⧉ source"));
+      assert.ok(!targets(drawn).includes(evil));
+      if (source.startsWith("---")) assert.ok(drawn.includes("My title"));
+    }
+    // An open fence runs to the end of the text; pi would draw it with its links.
+    const opened = InteractiveMode.prototype.getMarkdownTransformers.call(host)
+      .reduce((text, step) => step(text, { messageType: "assistant", isStreaming: false, availableWidth: 80 }), `Hi\n\n\`\`\`mermaid\n${chart}`);
+    assert.ok(opened.includes("Click me") && !targets(opened).includes(evil), JSON.stringify(opened));
+    const note = /an arrow label did not fit/;
+    const cramped = draw("flowchart LR\nA -->|one| A\nA --> B -->|\"2 #lt; 4\"| B\nB -->|long back label| A\nC -->|zz| C", 200);
+    for (const label of ["one", "2 < 4", "long back", "zz"])
+      assert.ok((cramped.includes(label) && !note.test(cramped)) || /  \n`an arrow label did not fit[^\n]*`  \n$/.test(cramped), cramped);
+    const times = (text, word) => text.split(word).length - 1;
+    const pipeline = [
+      "A[Build image] -->|success| B[Run unit tests]", "B -->|success| C[Deploy to staging]", "C -->|success| D[Deploy to production]",
+      "A -->|failure| E[Notify the team]", "B -->|failure| E", "C -->|failure| E",
+    ];
+    const deploy = draw(`flowchart LR\n${pipeline.join("\n")}`);
+    // Two arrows into "Notify" share a line there, so its label counts for both.
+    assert.ok(times(deploy, "success") === 3 && times(deploy, "failure") >= 2 && !note.test(deploy), deploy);
+    const retry = draw("flowchart TD\nA[Error] --> B{Retry?}\nB -->|yes, wait 5s| A\nB -->|no| C[Alert]\nC -->|yes, wait 5s| D");
+    assert.ok(times(retry, "yes, wait 5s") === 2 || note.test(retry), "a label pi cuts without saying so gets the note, although the same words show elsewhere");
+    const sizes = draw("flowchart TD\nA{Size} -->|< 1 KB| B[Inline]\nA -->|1 KB - 1 MB| C[File]\nA -->|> 1 MB| D[Object store]\nD -->|✓| E", 120);
+    for (const label of ["< 1 KB", "1 KB - 1 MB", "> 1 MB", "✓"]) assert.ok(sizes.includes(label), sizes);
+    assert.ok(!note.test(sizes), "no note when every label shows");
+    const wideLabel = draw('flowchart LR\nA[樣本] --> B["|x - mean of all samples|"]\nB -->|超過三個標準差以上的離群值| C[離群]', 50);
+    assert.ok(wideLabel.includes("|x - mean of all"), wideLabel);
+    assert.ok(/超過三個/.test(wideLabel) || note.test(wideLabel), wideLabel);
+    // Label forms, each drawn whole and without the note at 80 columns.
+    for (const [source, ...parts] of [
+      ["A -.-x |blocked| B[Database]", "blocked", "Database"],
+      ["A -. retry -.-> B", "retry"],
+      ["A -- yes ==> B[Long node name] --> C", "yes", "Long node name"],
+      ['A["100%% sure"] -->|a label| B', "100%% sure", "a label"],
+      ['A[5" pipe] -->|fits| B[6" pipe]', '5" pipe', "fits"],
+      ["A[:( failed] -->|retry| B[ok :)]", ":( failed", "retry"],
+      ['A -- say "hello there" now --> B', 'say "hello there" now'],
+      ["A -->|'yes'| B", "yes"],
+      ["A -->|retry\tlater\u200b now| B", "retry later now"],
+      ["A --> B --> C\nB -->|<token>| A", "<token>"],
+      ["A>note] -->|one| B:::hot -->|two| C@{ shape: cyl, label: \"d}b\" } -->|three| D", "one", "two", "three", "d}b"],
+      ["A --o|1..*| B", "1..*"],
+    ]) {
+      const drawn = draw(`flowchart LR\n${source}`);
+      for (const part of parts) assert.ok(drawn.split("  \n").slice(1).join("\n").includes(part), `${source}: ${part}\n${drawn}`);
+      assert.ok(!note.test(drawn), source);
+    }
+    // Whatever pi does with these, a label is whole or the note says so.
+    for (const [source, label] of [
+      ["flowchart TD\nA[Submit claim] --> B[Manager review]\nB -->|approved| C[Finance]\nC -->|amount > 10000| B\nC -->|approved| D[Pay out]", "amount > 10000"],
+      ['flowchart TD\nA --> B\nB --> C\nC -->|"金額 > 1000"| B', "金額 > 1000"],
+      ["flowchart TD\nA[Fetch page] --> B[Parse HTML]\nB --> C[Extract links]\nC --on new link--> A\nC --ok--> D[Save]\nB --on error--> E[Log]\nC --on error--> E\nA --on timeout--> E", "on timeout"],
+      ["stateDiagram-v2\nIdle --> Loading : fetch\nLoading --> Success : ok\nLoading --> Error : fail\nSuccess --> Idle : reset\nError --> Idle : dismiss", "dismiss"],
+      ["classDiagram\nCustomer --> Order : places\nOrder --> Item : has\nCustomer --> Item : wishes for", "wishes for"],
+    ]) {
+      const drawn = draw(source);
+      assert.ok(!drawn.includes("```") && (drawn.includes(label) || note.test(drawn)), drawn);
+    }
+    assert.ok(!note.test(draw('flowchart TD\nA --> B\nA --> C\nB -->|done| D[End]\nC -->|"done"| D')));
+    const calm = draw("stateDiagram-v2\n[*] --> Idle\nIdle --> Run : start\nRun --> [*] : stop");
+    assert.ok(calm.includes("start") && calm.includes("stop") && !note.test(calm), calm);
+    // Loading is crowded on purpose: pi draws labels of arrows into it over each other.
+    const crowded = (kind, a, b, label) => `${kind}\n${a} --> M : ok\nM --> S : fine\nM --> E : fail\nS --> ${b} : reset\nE --> ${b} : ${label}`;
+    for (const source of [
+      crowded("stateDiagram-v2", "End", "End", "user doesn't retry"),
+      crowded("classDiagram", "Graph", "Graph", "contains `x`"),
+      crowded("stateDiagram-v2", "Idle", "Idle", '"later"'),
+    ]) {
+      const drawn = draw(source);
+      const label = source.slice(source.lastIndexOf(" : ") + 3);
+      assert.ok(!drawn.includes("```") && (note.test(drawn) || drawn.split("  \n").slice(1).join("\n").includes(label)), drawn);
+    }
+    for (const source of [
+      "stateDiagram-v2\nA --> B : go\nnote right of A\nretry path A --> B : after 5s\nend note",
+      "stateDiagram-v2\nS-->A\nS-->B\nA-->C: fail\nB-->C: fail",
+      "flowchart TD\nA <--|no| B\nA <--|no| C",
+      "classDiagram\nA \"1\" --> \"0..*\" B : it's `all` ~here~",
+    ])
+      assert.ok(!note.test(draw(source)), `${source}\n${draw(source)}`);
+    const titled = draw("---\ntitle: Build -- test -- deploy\n---\nflowchart LR\nA --> B");
+    assert.ok(titled.includes("Build -- test -- deploy") && !note.test(titled));
+    const started = process.cpuUsage().user;
+    draw(`flowchart LR\nA -- x${" ".repeat(60_000)}y --> B`);
+    draw(`flowchart LR\nA ${"-- a ".repeat(20_000)}`);
+    draw(`flowchart TD\nA --> B\n${"-.;".repeat(25_000)} .-`);
+    assert.ok(process.cpuUsage().user - started < 2_000_000, "time grows with the length, not its square");
+    const talk = draw("sequenceDiagram\nA->>B: x |very long middle section text| y", 34);
+    assert.ok(talk.includes("not drawn") && !talk.includes("m…"), "message text is never shortened");
+    const rows = draw(chart).trimEnd().split("  \n").slice(1).map((row) => row.replace(/^`|`$/g, ""));
+    const wide = Math.max(...rows.map((row) => visibleWidth(row)));
+    for (const width of [wide, wide + 1, wide + 2]) {
+      const drawn = draw(chart, width);
+      assert.ok(drawn.includes("⧉ source") && !targets(drawn).includes(evil), `width ${width}`);
+      for (const row of drawn.trimEnd().split("  \n").slice(1)) assert.ok(visibleWidth(row.replace(/^`|`$/g, "")) <= width);
+    }
+
+    for (const source of ["sequenceDiagram", "flowchart LR\nA e1@--> B", "flowchart TD\nA[a label that is far too wide for this]"])
+      for (const eol of ["\n", "\r\n"]) {
+        const drawn = draw(source.replaceAll("\n", eol), 20);
+        assert.ok(drawn.includes("```"), source);
+        assert.equal(drawn.match(/not (?:drawn|rendered)/g)?.length, 1, JSON.stringify(drawn));
+      }
+
+    for (const streaming of [true, false]) {
+      const drawn = draw('flowchart TD\nA -->|"a very long edge label here"| B', 24, streaming);
+      assert.ok(/A/.test(drawn) && /B/.test(drawn) && drawn.includes("…"), drawn);
+      assert.equal(count(drawn, "►◄▲▼"), 1);
+    }
+    const turned = draw("---\ntitle: Tall\n---\nflowchart LR\nFirst --> Second --> Third --> Fourth", 24);
+    assert.ok(turned.includes("Tall") && turned.includes("Fourth"), turned);
+    assert.equal(count(turned, "▼"), 3);
+  } finally {
+    setCapabilities(before);
   }
 });

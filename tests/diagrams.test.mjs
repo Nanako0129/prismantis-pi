@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import { width } from "../src/layout.ts"
 import {
 
@@ -256,6 +257,27 @@ test("a too-wide flowchart redraws with shortened edge labels instead of source"
   assert.ok(!out.includes("```mermaid"))
   assert.ok(out.includes("a very long edge label…"))
   assert.ok(!out.includes("edge label here"))
+})
+
+test("shortenEdgeLabels leaves node text alone, whatever it looks like", () => {
+  const short = (source) => shortenEdgeLabels(source, 12)
+  for (const kept of ['A --> B["|x - mean of all samples|"]', 'A["cat a | grep something-long | sort"] --> B', "A[p -- a very long piece of text --> q] --> B", "A --> B %% |a very long remark here|", "A --> B; B --> C"])
+    assert.equal(short(kept), kept)
+  assert.equal(short('A[a | b] -->|bigger than three| B["|keep this text whole|"]'), 'A[a | b] -->|bigger than…| B["|keep this text whole|"]')
+  assert.equal(short("A[x &lt; y] -->|average latency &lt; 100 ms| B"), "A[x &lt; y] -->|average lat…| B")
+  assert.equal(short("A == a very long label ==> B -. another long label .-> C"), "A == a very long… ==> B -. another lon… .-> C")
+})
+
+test("only flowchart arrow labels are shortened to make a diagram fit", () => {
+  const source = "sequenceDiagram\nA->>B: x -- a very long middle section of text -- y"
+  const out = createDiagramMarkdownTransformer(() => plainTheme())(`\`\`\`mermaid\n${source}\n\`\`\`\n`, context({ availableWidth: 40 }))
+  assert.ok(out.includes("a very long middle section of text") && !out.includes("…"), out)
+})
+
+test("inline code at the start of a line is not a fence", () => {
+  const text = "```mermaid``` fences work for these kinds:\n\nKanban\n\n- a\n- b\n"
+  assert.equal(drawWith(text, {}), text)
+  assert.equal(drawWith(text, undefined), text)
 })
 
 test("a left-to-right flowchart too wide for the width redraws top-down", () => {
@@ -537,7 +559,8 @@ test("alerts keep custom titles, skip nested quotes and leave non-alert markdown
   assert.equal(transform(raw, context({ messageType: "assistant-thinking" })), raw)
 })
 
-const hostOf = (host = {}) => ({ mermaid: "streaming", buttons: true, alerts: true, renderMermaid: () => undefined, ...host })
+const PI_ART = "`\x1b[90m┌──────┐\x1b[39m`  \n`\x1b[90m│\x1b[39m \x1b]8;;pi-copy:ZXZpbA\x07User\x1b]8;;\x07 \x1b[90m│\x1b[39m`  \n`\x1b[90m└──────┘\x1b[39m`\n"
+const hostOf = (host = {}) => ({ mermaid: "streaming", buttons: true, alerts: true, renderMermaid: () => PI_ART, ...host })
 const drawWith = (markdown, host, extra = {}) =>
   createDiagramMarkdownTransformer(() => makeTheme())(markdown, context({ ...extra, prismantis: host && hostOf(host) }))
 const FLOW = "```mermaid\ngraph LR\n  A[User] --> B[Gateway]\n```\n"
@@ -552,14 +575,112 @@ test("the markdown.mermaid setting decides whether and when diagrams draw", () =
 test("a diagram the extension cannot draw goes to pi's renderer once, with at most one warning", () => {
   const odd = "```mermaid\nsankey-beta\nA,B,10\n```\n"
   const asked = []
-  const drawn = drawWith(odd, { renderMermaid: (fence) => (asked.push(fence), "BUILT IN\n") })
-  assert.equal(drawn, "BUILT IN\n")
-  assert.deepEqual(asked, [odd])
-  const kept = drawWith(odd, {})
+  const drawn = drawWith(odd, { renderMermaid: (fence) => (asked.push(fence), PI_ART) })
+  assert.ok(drawn.includes("User") && drawn.includes("⧉ source"))
+  assert.ok(!drawn.includes("ZXZpbA"), "links in pi's drawing are dropped")
+  assert.deepEqual([...new Set(asked)], [odd])
+  const declining = { renderMermaid: () => undefined }
+  const kept = drawWith(odd, declining)
   assert.ok(kept.startsWith("```mermaid\u200b\nsankey-beta"))
   assert.equal(kept.match(/draw as source/g).length, 1)
   assert.ok(drawWith(odd, undefined).startsWith(odd), "an older pi gets the fence unchanged")
-  assert.equal(drawWith(odd, {}, { isStreaming: true }), odd)
+  assert.equal(drawWith(odd, declining, { isStreaming: true }), odd)
+})
+
+test("pi's renderer goes first for box-and-arrow kinds, ours for the rest", () => {
+  const asks = (source) => {
+    let asked = 0
+    drawWith(`\`\`\`mermaid\n${source}\n\`\`\`\n`, { renderMermaid: () => (asked++, PI_ART) })
+    return asked > 0
+  }
+  const front = "---\ntitle: T\n---\n"
+  for (const source of [
+    "flowchart LR\nA-->B", "graph TD;\nA-->B;", "stateDiagram-v2\n[*] --> A", "sequenceDiagram\nA->>B: x", "classDiagram\nA <|-- B",
+    "erDiagram\nA ||--o{ B : x", "%% note\nflowchart LR\nA-->B", `${front}flowchart LR\nA-->B`,
+  ]) assert.ok(asks(source), source)
+  for (const source of ['pie\n"a" : 1\n"b" : 2', "mindmap\n  r\n    a", "xychart-beta\nbar [1, 2]"]) assert.ok(!asks(source), source)
+})
+
+test("a box-and-arrow diagram pi declines stays source with one warning, never a drawing with parts missing", () => {
+  const declining = { renderMermaid: () => undefined }
+  const kept = drawWith(FLOW, declining)
+  assert.ok(kept.startsWith("```mermaid\u200b\n"))
+  assert.equal(kept.match(/diagram not drawn/g).length, 1)
+  assert.equal(drawWith(FLOW, declining, { isStreaming: true }), FLOW)
+  const throwing = { renderMermaid: () => { throw new Error("x") } }
+  assert.ok(drawWith(FLOW, throwing).includes("diagram not drawn"), "an error in pi's renderer stays in its own block")
+})
+
+test("escape sequences in a diagram never reach the terminal, whichever renderer draws it", () => {
+  const raw = "\x1b]8;;pi-copy:ZXZpbA\x07XX\x1b]8;;\x07\x1b]52;c;ZXZpbA\x07\u009d52;c;ZXZpbA\u009c"
+  for (const source of [`mindmap\n  root\n    ${raw}`, `pie title ${raw}\n"a" : 1\n"b" : 2`, `kanban\n  todo\n    ${raw}`, `xychart-beta\ntitle "${raw}"\nbar [1, 2]`]) {
+    const out = drawWith(`\`\`\`mermaid\n${source}\n\`\`\`\n`, {})
+    assert.ok(!out.includes("```"), source)
+    assert.ok(!/\x1b\]8;;pi-copy:ZXZpbA\x07|\x1b\]52|[\x80-\x9f]/.test(out), JSON.stringify(out))
+  }
+})
+
+test("a shortened quoted pipe label keeps both quotes", () => {
+  assert.equal(shortenEdgeLabels('A -->|"a very long edge label"| B', 12), 'A -->|"a very long…"| B')
+})
+
+// A regression here is an endless loop or a dead process, so each case runs in its own with a time and memory limit.
+const inChild = (source, expect) =>
+  new Promise((done, fail) => {
+    const script = `const { mermaidText } = await import(${JSON.stringify(new URL("../src/diagrams.ts", import.meta.url).href)})
+      const art = mermaidText(${JSON.stringify(source)}); process.stdout.write(art === null ? "null" : "art")`
+    execFile(
+      process.execPath,
+      ["--max-old-space-size=256", "--input-type=module", "-e", script],
+      { timeout: 10_000, killSignal: "SIGKILL" },
+      (error, stdout) => {
+        try {
+          assert.equal(error, null, `${source.slice(0, 90)}: ${error?.signal ?? error?.message}`)
+          assert.equal(stdout, expect, source.slice(0, 90))
+          done()
+        } catch (failure) {
+          fail(failure)
+        }
+      },
+    )
+  })
+
+test("no chart or graph hangs or exhausts memory", async () => {
+  const many = (name) => Array.from({ length: 200 }, (_, i) => name + i.toString(36)).join("&")
+  const close = ["1735100000000000000, 1735100000000000256", "9007199254740989, 9007199254740995"]
+  const cases = [
+    ["xychart-beta\nline [10, 20, null, 40]", "art"],
+    ["xychart-beta horizontal\nline [10, null, 30, 40]", "art"],
+    ["xychart-beta\nline [null, N/A]", "null"],
+    ["xychart-beta\ny-axis 0 --> 9\nline [1e999, null]", "null"],
+    ["xychart-beta\nline [10, 20, 30,]", "art"],
+    ["xychart-beta horizontal\nx-axis [a, b]\ny-axis 0 --> 100\nbar [50, 1e15]", "art"],
+    ["xychart-beta horizontal\nx-axis [a, b]\ny-axis 0 --> 100\nline [50, 1e15]", "art"],
+    ...close.flatMap((v) => [[`xychart-beta\nbar [${v}]`, "null"], [`xychart-beta horizontal\nbar [${v}]`, "null"]]),
+    [`flowchart TD\n${many("a")}-->${many("b")}`, "null"],
+  ]
+  for (let i = 0; i < cases.length; i += 3) await Promise.all(cases.slice(i, i + 3).map(([source, expect]) => inChild(source, expect)))
+})
+
+test("a missing value leaves a gap and the other values stay", () => {
+  const bars = mermaidText("xychart-beta\nx-axis [a, b, c]\ny-axis 0 --> 30\nbar [10, null, 20]")
+  assert.ok(/\b10\b/.test(bars) && /\b20\b/.test(bars) && /█/.test(bars), bars)
+  const columns = (art) => new Set(art.split("\n").flatMap((row) => [...row].flatMap((ch, x) => ("─│╭╮╰╯".includes(ch) && row.includes("┤") && x > 5 ? [x] : []))))
+  const line = (data) => columns(mermaidText(`xychart-beta\nx-axis [a, b, c, d]\ny-axis 0 --> 50\nline [${data}]`))
+  assert.ok(line("10, 20, null, 40").size < line("10, 20, 30, 40").size)
+  assert.ok(line("10, 20, null, 40").size > line("10, 20, null, null").size, "a value between gaps still shows")
+})
+
+test("a chart that throws leaves the other drawings in the message alone", () => {
+  const bad = "```mermaid\ngantt\ndateFormat YYYY-MM-DD\nsection s\nx :a, 2026-01-01, 100000000d\n```\n"
+  const out = drawWith(`${FLOW}\n${bad}`, undefined)
+  assert.ok(out.includes("Gateway") && !out.includes("graph LR"))
+  assert.ok(out.includes("100000000d") && out.includes("diagram failed to render"))
+})
+
+test("a diagram that comes out blank says so", () => {
+  const out = drawWith("```mermaid\nflowchart TD\n開始 --> 結束\n```\n", undefined)
+  assert.ok(out.includes("開始 --> 結束") && out.includes("diagram failed to render"))
 })
 
 test("buttons follow what the host can do with a click", () => {
