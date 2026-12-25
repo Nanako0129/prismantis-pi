@@ -264,6 +264,7 @@ test("shortenEdgeLabels leaves node text alone, whatever it looks like", () => {
   for (const kept of ['A --> B["|x - mean of all samples|"]', 'A["cat a | grep something-long | sort"] --> B', "A[p -- a very long piece of text --> q] --> B", "A --> B %% |a very long remark here|", "A --> B; B --> C"])
     assert.equal(short(kept), kept)
   assert.equal(short('A[a | b] -->|bigger than three| B["|keep this text whole|"]'), 'A[a | b] -->|bigger than…| B["|keep this text whole|"]')
+  assert.equal(short("A[x &lt; y] -->|average latency &lt; 100 ms| B"), "A[x &lt; y] -->|average lat…| B")
   assert.equal(short("A == a very long label ==> B -. another long label .-> C"), "A == a very long… ==> B -. another lon… .-> C")
 })
 

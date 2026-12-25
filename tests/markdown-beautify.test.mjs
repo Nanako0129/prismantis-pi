@@ -741,6 +741,24 @@ test("pi's renderer draws box-and-arrow diagrams whole, in our frame and without
     assert.ok(!note.test(draw('flowchart TD\nA --> B\nA --> C\nB -->|done| D[End]\nC -->|"done"| D')));
     const calm = draw("stateDiagram-v2\n[*] --> Idle\nIdle --> Run : start\nRun --> [*] : stop");
     assert.ok(calm.includes("start") && calm.includes("stop") && !note.test(calm), calm);
+    // Loading is crowded on purpose: pi draws labels of arrows into it over each other.
+    const crowded = (kind, a, b, label) => `${kind}\n${a} --> M : ok\nM --> S : fine\nM --> E : fail\nS --> ${b} : reset\nE --> ${b} : ${label}`;
+    for (const source of [
+      crowded("stateDiagram-v2", "End", "End", "user doesn't retry"),
+      crowded("classDiagram", "Graph", "Graph", "contains `x`"),
+      crowded("stateDiagram-v2", "Idle", "Idle", '"later"'),
+    ]) {
+      const drawn = draw(source);
+      const label = source.slice(source.lastIndexOf(" : ") + 3);
+      assert.ok(!drawn.includes("```") && (note.test(drawn) || drawn.split("  \n").slice(1).join("\n").includes(label)), drawn);
+    }
+    for (const source of [
+      "stateDiagram-v2\nA --> B : go\nnote right of A\nretry path A --> B : after 5s\nend note",
+      "stateDiagram-v2\nS-->A\nS-->B\nA-->C: fail\nB-->C: fail",
+      "flowchart TD\nA <--|no| B\nA <--|no| C",
+      "classDiagram\nA \"1\" --> \"0..*\" B : it's `all` ~here~",
+    ])
+      assert.ok(!note.test(draw(source)), `${source}\n${draw(source)}`);
     const titled = draw("---\ntitle: Build -- test -- deploy\n---\nflowchart LR\nA --> B");
     assert.ok(titled.includes("Build -- test -- deploy") && !note.test(titled));
     const started = process.cpuUsage().user;

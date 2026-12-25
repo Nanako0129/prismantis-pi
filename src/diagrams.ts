@@ -682,10 +682,13 @@ const cap = (label: string, max: number) => {
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text
 }
 
-/** The text of an arrow label is at `start` to `end`. `from` is where the arrow before it ends, `to` the node it leads to. */
-type ArrowLabel = { start: number; end: number; from: number; piped: boolean; to: string }
+/**
+ * The text of an arrow label is at `start` to `end`. `from` is where the arrow before it ends, `to` the node it leads to.
+ * Pi takes quotes and markup off a label unless it is `plain`.
+ */
+type ArrowLabel = { start: number; end: number; from: number; piped: boolean; plain?: boolean; to: string }
 
-const NOT_ARROWS = /^(?:flowchart|graph|subgraph|end|direction|style|linkStyle|classDef|class|click|href|call|accTitle|accDescr)$/i
+const FLOW_WORDS = /^(?:subgraph|end|direction|style|linkStyle|classDef|class|click)$/i
 const NODE_ID = /(?:[\p{Alphabetic}\p{N}_]|-(?=[\p{Alphabetic}\p{N}_]))+/uy
 const NODE_CLASS = /:::[\p{Alphabetic}\p{N}_-]*[\p{Alphabetic}\p{N}_]/uy
 const BLANKS = /[ \t]*/y
@@ -696,8 +699,11 @@ const SHAPES: readonly (readonly [string, string])[] = [
   ["[[", "]]"], ["[(", ")]"], ["[", "]"], ["((", "))"], ["([", "])"], ["(", ")"], ["{{", "}}"], ["{", "}"], [">", "]"],
 ]
 
-/** Arrow labels of one statement, read by the rules of pi's renderer: node group, link, node group, and so on. */
-const labelsOf = (text: string, offset: number, found: ArrowLabel[]): void => {
+type LabelReader = (statement: string, offset: number, found: ArrowLabel[]) => void
+
+/** Arrow labels of one flowchart statement, read by the rules of pi's renderer: node group, link, node group, and so on. */
+const flowLabels: LabelReader = (text, offset, found) => {
+  if (FLOW_WORDS.test(/^\S+/.exec(text)![0])) return
   let i = 0
   const eat = (rule: RegExp): string => {
     rule.lastIndex = i
@@ -745,13 +751,14 @@ const labelsOf = (text: string, offset: number, found: ArrowLabel[]): void => {
     }
     return ids.every(Boolean) ? ids.join("&") : ""
   }
-  let ok = group() !== ""
-  while (ok && i < text.length) {
+  let last = group()
+  while (last && i < text.length) {
     eat(BLANKS)
     eat(LINK_TAIL)
     const link = eat(LINK)
     if (!link) return
-    const headed = link.includes(">") || eat(LINK_HEAD) !== ""
+    let forward = link.includes(">")
+    const headed = forward || eat(LINK_HEAD) !== ""
     const from = i
     eat(BLANKS)
     let label: ArrowLabel | undefined
@@ -770,38 +777,59 @@ const labelsOf = (text: string, offset: number, found: ArrowLabel[]): void => {
       if (end < text.length && end > start && text[end] !== "<") {
         label = { start, end, from, piped: false, to: "" }
         i = end
-        if (!eat(LINK).includes(">")) eat(LINK_HEAD)
+        forward = eat(LINK).includes(">")
+        if (!forward) eat(LINK_HEAD)
       }
     }
-    const to = group()
-    ok = to !== ""
+    const next = group()
+    // `A <-- B` leads to A.
+    const to = link.startsWith("<") && !forward ? last : next
+    last = next
     if (label) found.push({ ...label, start: label.start + offset, end: label.end + offset, from: label.from + offset, to })
   }
 }
 
-/** The label of one state or class relation: `A --> B : text`. Text that pi's renderer rewrites is left alone. */
-const relationLabel = (text: string, offset: number, found: ArrowLabel[]): void => {
+/** The label of one relation, `A --> B : text`, which pi shows as it is written. */
+const relationLabel: LabelReader = (text, offset, found) => {
   let colon = text.indexOf(":")
-  while (text.startsWith(":::", colon) && colon >= 0) colon = text.indexOf(":", colon + 3)
-  const before = text.slice(0, Math.max(colon, 0))
+  while (colon >= 0 && text.startsWith(":::", colon)) colon = text.indexOf(":", colon + 3)
+  if (colon < 0) return
+  // Cardinalities such as "0..*" hold no arrow.
+  const before = text.slice(0, colon).slice(-200).replace(/"[^"]*"/g, "")
+  const to = /.*(?:--|\.\.)(?:\|>|[>*]|o(?=\s))?\s*([^\s:]*)/.exec(before)?.[1]
   const label = text.slice(colon + 1)
-  if (!/--|\.\./.test(before) || !label.trim() || /["'`~]/.test(label)) return
-  const to = /([^\s"]+)[ \t]*$/.exec(before.slice(-200))?.[1] ?? ""
-  found.push({ start: offset + colon + 1, end: offset + text.length, from: offset + colon + 1, piped: false, to })
+  if (to === undefined || !label.trim()) return
+  const start = offset + text.length - label.trimStart().length
+  found.push({ start, end: offset + text.length, from: start, piped: false, plain: true, to })
+}
+
+const classLabels: LabelReader = (text, offset, found) => {
+  if (!/^(?:class|classDef|cssClass|note|callback|style|namespace|link|click|direction)\s|^<</i.test(text)) relationLabel(text, offset, found)
+}
+
+const stateLabels = (): LabelReader => {
+  let note = false
+  return (text, offset, found) => {
+    if (note) note = !/^end note$/i.test(text)
+    else if (/^note\s/i.test(text)) note = !text.includes(":")
+    else if (text.includes("-->") && !/^(?:state|classDef|class|direction|hide|scale)\s/i.test(text)) relationLabel(text, offset, found)
+  }
 }
 
 /**
  * The arrow labels of a flowchart: `-->|text|` (also with a blank before it), `-- text -->`, `== text ==>`, `-. text .->`,
  * or with `read` those of another kind.
  */
-const arrowLabels = (source: string, read = labelsOf): ArrowLabel[] => {
+const arrowLabels = (source: string, read: LabelReader = flowLabels): ArrowLabel[] => {
   const found: ArrowLabel[] = []
   const front = FRONTMATTER.test(source) ? /^\s*---[ \t]*\n[\s\S]*?\n[ \t]*---[ \t]*(?:\n|$)/.exec(source)?.[0].length ?? source.length : 0
+  let first = true
   const statement = (start: number, end: number) => {
     const text = source.slice(start, end)
     const lead = text.length - text.trimStart().length
     const body = text.trim()
-    if (body && !NOT_ARROWS.test(/^\S+/.exec(body)![0])) read(body, start + lead, found)
+    if (body && !(first && /^(?:flowchart|graph)(?:\s|$)/i.test(body))) read(body, start + lead, found)
+    if (body) first = false
   }
   // Statements end at a line end or `;`, and `%%` starts a comment; none of that counts inside quotes.
   let start = front
@@ -826,6 +854,10 @@ const arrowLabels = (source: string, read = labelsOf): ArrowLabel[] => {
   return found
 }
 
+// The `;` of an entity ends no statement. Same length, so positions stay.
+const maskEntities = (source: string): string =>
+  source.replace(ENTITY_OR_STYLE, (m, style: string | undefined) => (style === undefined ? "_".repeat(m.length) : m))
+
 const editLabels = (source: string, labels: readonly ArrowLabel[], edit: (text: string) => string): string => {
   let out = ""
   let at = 0
@@ -838,7 +870,7 @@ const editLabels = (source: string, labels: readonly ArrowLabel[], edit: (text: 
 
 // Quotes stay in pairs: pi's renderer reads an open one to the end of the line and loses the arrow's target.
 export const shortenEdgeLabels = (source: string, max: number): string =>
-  editLabels(source, arrowLabels(source), (text) => {
+  editLabels(source, arrowLabels(maskEntities(source)), (text) => {
     const [, before, quoted, after] = /^(\s*)"([^"]*)"(\s*)$/.exec(text) ?? []
     if (quoted !== undefined) return `${before}"${cap(quoted, max)}"${after}`
     const blanks = /\s$/.test(text) ? " " : ""
@@ -934,7 +966,7 @@ const turnedDown = (source: string): string => {
 
 // The formatting tags pi's renderer removes; `<token>` is text to it.
 const FORMAT_TAG = /<\/?(?:b|strong|i|em|u|s|strike|del|ins|mark|small|big|sub|sup|code|kbd|samp|var|tt|span|font|q|abbr|cite|pre)\b[^<>]*>/gi
-const UNSEEN = /[\u200b\u200c\u200e\u200f\u2060\ufeff]/g
+const UNSEEN = /[\u00ad\u061c\u200b\u200c\u200e\u200f\u2060\ufeff]/g
 
 /** The text a label shows, without its quotes and markup. */
 const labelText = (raw: string): string => {
@@ -963,17 +995,17 @@ const withLabels = (prepared: Prepared, labels: readonly ArrowLabel[], max: numb
   }
   let out = ""
   let at = 0
-  for (const { start, end, from, piped, to } of labels) {
+  for (const { start, end, from, piped, plain: literal, to } of labels) {
     const raw = source.slice(start, end)
-    const plain = cap(labelText(raw), max)
-    out += source.slice(at, from) + (piped ? "|" : " ")
+    const plain = literal ? raw.replace(UNSEEN, "").replace(/\s/g, " ").trim() : cap(labelText(raw), max)
+    out += source.slice(at, from) + (piped ? "|" : literal ? "" : " ")
     at = end
     // Only what pi could read as syntax or markup; letters stay, so words wrap and cut as usual.
     const text = plainHeads(plain).replace(/[!-/:-@[-`{-~]/g, shield)
     const first = graphemes(text.slice(0, 40))[0] ?? ""
     const mark = marks && width(first) > 0 ? sign(width(first)) : undefined
     if (mark) signs.set(mark, { first, rest: text.slice(first.length), group: `${to}\0${text}` })
-    out += (mark ? mark + text.slice(first.length) : text || raw) + (piped ? "" : " ")
+    out += (mark ? mark + text.slice(first.length) : text || raw) + (piped || literal ? "" : " ")
   }
   const read = (art: string): { text: string; complete: boolean } => {
     const whole = new Set<string>()
@@ -1005,7 +1037,7 @@ const hostArt = (source: string, columns: number, host: PrismantisHost): (ChartA
   }
   const kind = kindOf(source)
   const flow = FLOW.test(kind)
-  const labels = flow ? arrowLabels(prepared.source) : /^(?:state|class)diagram/i.test(kind) ? arrowLabels(prepared.source, relationLabel) : []
+  const labels = flow ? arrowLabels(prepared.source) : /^statediagram/i.test(kind) ? arrowLabels(prepared.source, stateLabels()) : /^classdiagram/i.test(kind) ? arrowLabels(prepared.source, classLabels) : []
   const tried = new Set<string>()
   let partial: string | undefined
   for (const max of flow && labels.length > 0 ? [Infinity, 24, 12] : [Infinity]) {
